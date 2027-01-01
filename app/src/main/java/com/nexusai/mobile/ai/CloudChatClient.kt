@@ -82,6 +82,7 @@ class CloudChatClient(private val prefs: SecurePrefs) {
             .put("max_tokens", 1024)
             .toString()
 
+        var activeModel = model
         val req = Request.Builder()
             .url("$base/chat/completions")
             .apply {
@@ -92,20 +93,76 @@ class CloudChatClient(private val prefs: SecurePrefs) {
 
         http.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
+            if (resp.code == 404) {
+                val live = discoverLiveModel(provider.id, base, key)
+                if (live != null && live != activeModel) {
+                    activeModel = live
+                    prefs.setModel(provider.id, live)
+                    val retryBody = JSONObject(body).put("model", live).toString()
+                    val retryReq = Request.Builder()
+                        .url("$base/chat/completions")
+                        .apply {
+                            if (key.isNotEmpty()) header("Authorization", "Bearer $key")
+                        }
+                        .post(retryBody.toRequestBody(jsonType))
+                        .build()
+                    http.newCall(retryReq).execute().use { retryResp ->
+                        val retryRaw = retryResp.body?.string().orEmpty()
+                        if (!retryResp.isSuccessful) {
+                            error(explainError(provider.name, retryResp.code, retryRaw))
+                        }
+                        return extractChoiceText(provider.name, retryRaw)
+                    }
+                }
+            }
             if (!resp.isSuccessful) {
                 error(explainError(provider.name, resp.code, raw))
             }
-            val json = JSONObject(raw)
-            val choices = json.optJSONArray("choices")
-                ?: error("${provider.name} returned no answer.")
-            if (choices.length() == 0) error("${provider.name} returned an empty response.")
-            val content = choices.getJSONObject(0)
-                .getJSONObject("message")
-                .optString("content", "")
-                .trim()
-            if (content.isEmpty()) error("${provider.name} returned blank text.")
-            return content
+            return extractChoiceText(provider.name, raw)
         }
+    }
+
+    private fun extractChoiceText(providerName: String, raw: String): String {
+        val json = JSONObject(raw)
+        val choices = json.optJSONArray("choices")
+            ?: error("$providerName returned no answer.")
+        if (choices.length() == 0) error("$providerName returned an empty response.")
+        val content = choices.getJSONObject(0)
+            .getJSONObject("message")
+            .optString("content", "")
+            .trim()
+        if (content.isEmpty()) error("$providerName returned blank text.")
+        return content
+    }
+
+    private fun discoverLiveModel(providerId: String, base: String, key: String): String? {
+        return runCatching {
+            val req = Request.Builder()
+                .url("$base/models")
+                .apply {
+                    if (key.isNotEmpty()) header("Authorization", "Bearer $key")
+                }
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val data = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data") ?: return@use null
+                val skip = Regex("embed|whisper|tts|audio|image|imagen|veo|lyria|dall-e|moderation|realtime|transcri|-live|guard|sora|robotics|aqa|computer-use|search", RegexOption.IGNORE_CASE)
+                val ids = (0 until data.length())
+                    .mapNotNull { data.optJSONObject(it)?.optString("id")?.removePrefix("models/")?.takeIf { s -> s.isNotBlank() } }
+                    .filter { providerId == "custom" || !skip.containsMatchIn(it) }
+                when (providerId) {
+                    "gemini" -> ids.firstOrNull { it.equals("gemini-flash-latest", true) }
+                        ?: ids.firstOrNull { Regex("gemini-[3-9].*flash(?!.*lite)", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+                        ?: ids.firstOrNull { Regex("gemini-2\\.5-flash(?!.*lite)", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+                        ?: ids.firstOrNull { it.contains("flash", true) }
+                    "groq" -> ids.firstOrNull { Regex("llama.*70b|gpt-oss", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+                    "openrouter" -> ids.firstOrNull { it.endsWith(":free", true) }
+                    "openai" -> ids.firstOrNull { it.contains("mini", true) }
+                    else -> null
+                } ?: ids.firstOrNull()
+            }
+        }.getOrNull()
     }
 
     private fun callAnthropic(

@@ -16,7 +16,7 @@ const CUES = await fetch("cues.json").then((r) => r.json()).catch(() => ({
 }));
 
 const PROVIDERS = [
-  { id: "gemini", name: "Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.0-flash", note: "Google Gemini free tier. Also powers Gemini Live on Android." },
+  { id: "gemini", name: "Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-flash-latest", note: "Google Gemini free tier. Auto-detects live models if one is deprecated." },
   { id: "groq", name: "Groq", base: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", note: "Very fast responses with a free tier." },
   { id: "openrouter", name: "OpenRouter", base: "https://openrouter.ai/api/v1", model: "meta-llama/llama-3.3-70b-instruct:free", note: "Models ending in ':free' cost nothing." },
   { id: "openai", name: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini", note: "Pay-as-you-go OpenAI API key." },
@@ -167,9 +167,40 @@ function tryQuickUtility(raw) {
 function getKey(pid) { return store.get(`nexus.key.${pid}`, ""); }
 function getModel(pid) {
   const p = PROVIDERS.find((x) => x.id === pid) || PROVIDERS[0];
-  return store.get(`nexus.model.${pid}`, p.model);
+  const saved = store.get(`nexus.model.${pid}`, p.model);
+  if (pid === "gemini" && saved === "gemini-2.0-flash") {
+    store.set("nexus.model.gemini", "gemini-flash-latest");
+    return "gemini-flash-latest";
+  }
+  return saved;
 }
 function hasAnyKey() { return PROVIDERS.some((p) => getKey(p.id).trim().length > 0); }
+
+async function pickLiveModel(base, key, providerId) {
+  const res = await fetch(`${base}/models`, {
+    headers: key ? { Authorization: `Bearer ${key}` } : {},
+  });
+  if (!res.ok) return null;
+  const json = await res.json();
+  const list = Array.isArray(json.data) ? json.data : [];
+  const ids = list
+    .map((m) => String(m.id || "").replace(/^models\//, ""))
+    .filter((id) => id && (providerId === "custom" || !/embed|whisper|tts|audio|image|imagen|veo|lyria|dall-e|moderation|realtime|transcri|-live|guard|sora|robotics|aqa|computer-use|search/i.test(id)));
+  if (!ids.length) return null;
+  if (providerId === "gemini") {
+    return (
+      ids.find((id) => /^gemini-flash-latest$/i.test(id)) ||
+      ids.find((id) => /gemini-[3-9].*flash(?!.*lite)/i.test(id)) ||
+      ids.find((id) => /gemini-2\.5-flash(?!.*lite)/i.test(id)) ||
+      ids.find((id) => /flash/i.test(id)) ||
+      ids[0]
+    );
+  }
+  if (providerId === "groq") return ids.find((id) => /llama.*70b|gpt-oss/i.test(id)) || ids[0];
+  if (providerId === "openrouter") return ids.find((id) => /:free$/i.test(id)) || ids[0];
+  if (providerId === "openai") return ids.find((id) => /mini/i.test(id)) || ids[0];
+  return ids[0];
+}
 
 function buildSystemPrompt() {
   const langRule = state.lang === "en-IN"
@@ -184,7 +215,7 @@ async function callAi(prompt) {
   const p = PROVIDERS.find((x) => x.id === state.provider) || PROVIDERS[0];
   const key = getKey(p.id).trim();
   const base = (p.id === "custom" ? store.get("nexus.customUrl", "") : p.base).replace(/\/$/, "");
-  const model = getModel(p.id).trim();
+  let model = getModel(p.id).trim();
   if (!base.startsWith("https://")) throw new Error("Endpoint must start with https:// (Settings → AI).");
   if (p.id !== "custom" && !key) throw new Error(`No API key saved for ${p.name}. Open Settings to add one.`);
 
@@ -193,16 +224,30 @@ async function callAi(prompt) {
     .slice(-10)
     .map((m) => ({ role: m.role, content: m.text }));
 
-  const res = await fetch(`${base}/chat/completions`, {
+  const sendOnce = async (targetModel) => fetch(`${base}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
     body: JSON.stringify({
-      model,
+      model: targetModel,
       max_tokens: 700,
       messages: [{ role: "system", content: buildSystemPrompt() }, ...history, { role: "user", content: prompt }],
     }),
   });
-  if (!res.ok) throw new Error(`${p.name} returned HTTP ${res.status}. ${(await res.text()).slice(0, 120)}`);
+
+  let res = await sendOnce(model);
+
+  // Auto-heal deprecated/retired model IDs (HTTP 404) by discovering a live model for this API key
+  if (res.status === 404) {
+    const live = await pickLiveModel(base, key, p.id);
+    if (live && live !== model) {
+      model = live;
+      store.set(`nexus.model.${p.id}`, live);
+      if ($("modelInput") && state.provider === p.id) $("modelInput").value = live;
+      res = await sendOnce(live);
+    }
+  }
+
+  if (!res.ok) throw new Error(`${p.name} returned HTTP ${res.status}. ${(await res.text()).slice(0, 140)}`);
   const data = await res.json();
   return data.choices?.[0]?.message?.content?.trim() || "No response text returned.";
 }

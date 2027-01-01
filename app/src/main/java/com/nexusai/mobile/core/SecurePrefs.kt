@@ -81,6 +81,10 @@ class SecurePrefs(context: Context) {
 
     fun getModel(providerId: String): String {
         val saved = prefs.getString("model.$providerId", "")?.trim().orEmpty()
+        if (providerId == "gemini" && saved == "gemini-2.0-flash") {
+            setModel("gemini", "gemini-flash-latest")
+            return "gemini-flash-latest"
+        }
         return saved.ifEmpty { AiProvider.byId(providerId).defaultModel }
     }
 

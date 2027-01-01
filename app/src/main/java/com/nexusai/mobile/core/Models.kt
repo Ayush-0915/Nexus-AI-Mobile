@@ -41,9 +41,9 @@ data class AiProvider(
                 id = "gemini",
                 name = "Google Gemini",
                 baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
-                defaultModel = "gemini-2.0-flash",
+                defaultModel = "gemini-flash-latest",
                 keyPage = "https://aistudio.google.com/apikey",
-                note = "Free tier available. Also powers Gemini Live real-time voice."
+                note = "Free tier available. Auto-discovers live models if one is deprecated."
             ),
             AiProvider(
                 id = "groq",
