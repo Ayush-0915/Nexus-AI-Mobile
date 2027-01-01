@@ -304,16 +304,156 @@ async function callAi(prompt) {
   return text;
 }
 
-function speak(text) {
-  if (!state.replies || !("speechSynthesis" in window)) return;
-  window.speechSynthesis.cancel();
-  const clean = text.replace(/[#*_`>]+/g, " ");
-  const u = new SpeechSynthesisUtterance(clean);
-  u.lang = /[\u0900-\u097F]/.test(clean) ? "hi-IN" : "en-IN";
-  u.onstart = () => setVoiceState("SPEAKING", "SPEAKING REPLY", 0.52);
-  u.onend = () => setVoiceState("IDLE", "IDLE · READY", 0);
-  u.onerror = () => setVoiceState("IDLE", "IDLE · READY", 0);
-  window.speechSynthesis.speak(u);
+// Strictly Gemini Charon TTS (24 kHz 16-bit PCM mono -> Web Audio API + live Oculus analyser)
+let charonAudioCtx = null;
+let charonSource = null;
+let charonAnalyser = null;
+let charonData = null;
+
+function stopCharon() {
+  try { charonSource?.stop(); } catch {}
+  charonSource = null;
+  charonAnalyser = null;
+  charonData = null;
+  window.speechSynthesis?.cancel();
+}
+
+async function discoverGeminiTtsModel(apiKey) {
+  const res = await fetchWithTimeout("https://generativelanguage.googleapis.com/v1beta/models", {
+    headers: { "x-goog-api-key": apiKey },
+  }, 6000);
+  if (!res.ok) return null;
+  const json = await res.json();
+  const names = (Array.isArray(json.models) ? json.models : [])
+    .map((m) => String(m.name || "").replace(/^models\//, ""))
+    .filter((n) => /tts/i.test(n));
+  return (
+    names.find((n) => /flash/i.test(n) && !/lite/i.test(n)) ||
+    names.find((n) => /flash/i.test(n)) ||
+    names[0] ||
+    null
+  );
+}
+
+async function requestCharonPcm(model, apiKey, text) {
+  const res = await fetchWithTimeout(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: `Read this aloud clearly and naturally in the same language (English, Hindi, or Hinglish): ${text}` }] }],
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: "Charon" },
+            },
+          },
+        },
+      }),
+    },
+    20000
+  );
+  if (!res.ok) {
+    const raw = await res.text();
+    let msg = `HTTP ${res.status}`;
+    try { msg = JSON.parse(raw)?.error?.message || msg; } catch {}
+    return { status: res.status, error: msg.slice(0, 140), pcm: null };
+  }
+  const data = await res.json();
+  const parts = data.candidates?.[0]?.content?.parts || [];
+  const b64 = parts.find((p) => p.inlineData?.data)?.inlineData?.data || "";
+  if (!b64) return { status: res.status, error: "Gemini TTS returned no audio.", pcm: null };
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return { status: 200, error: null, pcm: bytes };
+}
+
+async function speak(text) {
+  if (!state.replies) return;
+  stopCharon();
+
+  const geminiKey = getKey("gemini").trim();
+  if (!geminiKey) {
+    $("engineLabel").textContent = "ADD GEMINI KEY IN SETTINGS FOR CHARON VOICE";
+    return;
+  }
+
+  const clean = text.replace(/[#*_`>]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 1200);
+  if (!clean) return;
+
+  setVoiceState("SPEAKING", "Synthesizing Charon (Gemini)…", 0.25);
+
+  try {
+    let ttsModel = store.get("nexus.geminiTtsModel", "gemini-2.5-flash-preview-tts");
+    let out = await requestCharonPcm(ttsModel, geminiKey, clean);
+
+    if (out.status === 404) {
+      const discovered = await discoverGeminiTtsModel(geminiKey).catch(() => null);
+      const candidates = [];
+      if (discovered && discovered !== ttsModel) candidates.push(discovered);
+      for (const f of ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"]) {
+        if (f !== ttsModel && !candidates.includes(f)) candidates.push(f);
+      }
+      for (const cand of candidates) {
+        const retry = await requestCharonPcm(cand, geminiKey, clean);
+        if (retry.pcm) {
+          ttsModel = cand;
+          store.set("nexus.geminiTtsModel", cand);
+          out = retry;
+          break;
+        }
+        if (retry.status !== 404) {
+          out = retry;
+          break;
+        }
+      }
+    }
+
+    if (!out.pcm) {
+      setVoiceState("IDLE", `CHARON TTS: ${out.error}`, 0);
+      return;
+    }
+
+    // Play raw 24 kHz 16-bit signed PCM mono via Web Audio API with live waveform reactivity
+    if (!charonAudioCtx) {
+      charonAudioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+    }
+    if (charonAudioCtx.state === "suspended") await charonAudioCtx.resume();
+
+    const sampleCount = Math.floor(out.pcm.byteLength / 2);
+    const buffer = charonAudioCtx.createBuffer(1, sampleCount, 24000);
+    const channel = buffer.getChannelData(0);
+    const view = new DataView(out.pcm.buffer, out.pcm.byteOffset, out.pcm.byteLength);
+    for (let i = 0; i < sampleCount; i++) {
+      channel[i] = view.getInt16(i * 2, true) / 32768;
+    }
+
+    charonAnalyser = charonAudioCtx.createAnalyser();
+    charonAnalyser.fftSize = 256;
+    charonData = new Uint8Array(charonAnalyser.frequencyBinCount);
+
+    charonSource = charonAudioCtx.createBufferSource();
+    charonSource.buffer = buffer;
+    charonSource.connect(charonAnalyser);
+    charonAnalyser.connect(charonAudioCtx.destination);
+
+    setVoiceState("SPEAKING", `CHARON · ${ttsModel}`, 0.45);
+    charonSource.onended = () => {
+      charonSource = null;
+      charonAnalyser = null;
+      charonData = null;
+      setVoiceState("IDLE", `READY · ${state.provider.toUpperCase()} + CHARON`, 0);
+    };
+    charonSource.start();
+  } catch (err) {
+    setVoiceState("IDLE", `CHARON TTS ERROR: ${err.message}`, 0);
+  }
 }
 
 function addMsg(role, text, provider = "") {
@@ -406,7 +546,7 @@ function stopVoice() {
   try { recognition?.stop(); } catch {}
   recognition = null;
   stopMicMeter();
-  window.speechSynthesis?.cancel();
+  stopCharon();
 }
 
 function toggleTalk() {
@@ -422,7 +562,7 @@ function toggleTalk() {
     setVoiceState("ERROR", "Browser voice unavailable", 0);
     return;
   }
-  window.speechSynthesis?.cancel();
+  stopCharon();
   recognition = new SR();
   recognition.lang = state.lang === "hi-IN" ? "hi-IN" : "en-IN";
   recognition.interimResults = true;
@@ -835,7 +975,7 @@ function drawOrb(ts) {
   if (state.bootElapsed < CUES.boot.dock) state.bootElapsed = Math.min(CUES.boot.dock, state.bootElapsed + dt);
   if (state.deepElapsed < CUES.deepen.end) state.deepElapsed = Math.min(CUES.deepen.end, state.deepElapsed + dt);
 
-  // Real microphone amplitude reactivity when listening
+  // Real microphone OR Charon TTS amplitude reactivity
   if (state.voiceState === "LISTENING" && analyser && micData) {
     analyser.getByteTimeDomainData(micData);
     let sum = 0;
@@ -844,6 +984,14 @@ function drawOrb(ts) {
       sum += v * v;
     }
     state.amplitude = Math.min(1, Math.sqrt(sum / micData.length) * 4.5);
+  } else if (state.voiceState === "SPEAKING" && charonAnalyser && charonData) {
+    charonAnalyser.getByteTimeDomainData(charonData);
+    let sum = 0;
+    for (let i = 0; i < charonData.length; i++) {
+      const v = (charonData[i] - 128) / 128;
+      sum += v * v;
+    }
+    state.amplitude = Math.min(1, Math.sqrt(sum / charonData.length) * 4.2);
   }
 
   const turnRate = state.voiceState === "THINKING" ? 0.95 : state.voiceState === "SPEAKING" ? 0.48 : state.voiceState === "LISTENING" ? 0.34 : state.voiceState === "PAUSED" ? 0.05 : state.theme === "sharingan" ? 0.28 : 0.16;
@@ -1145,7 +1293,7 @@ $("voiceReplyBtn").onclick = () => {
   store.set("nexus.replies", state.replies);
   $("repliesSwitch").checked = state.replies;
   $("voiceReplyBtn").textContent = state.replies ? "🔊" : "🔇";
-  if (!state.replies) window.speechSynthesis?.cancel();
+  if (!state.replies) stopCharon();
 };
 $("keyBanner").onclick = () => { document.querySelector('.dock-btn[data-tab="settings"]').click(); playCue("panel"); };
 $("orbCanvas").onclick = toggleTalk;

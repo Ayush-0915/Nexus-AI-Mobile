@@ -50,6 +50,11 @@ class SecurePrefs(context: Context) {
         get() = prefs.getString("voice.geminiName", "Charon") ?: "Charon"
         set(value) = prefs.edit().putString("voice.geminiName", value).apply()
 
+    var geminiTtsModel: String
+        get() = prefs.getString("voice.geminiTtsModel", "gemini-2.5-flash-preview-tts")
+            ?: "gemini-2.5-flash-preview-tts"
+        set(value) = prefs.edit().putString("voice.geminiTtsModel", value.trim()).apply()
+
     var geminiLiveModel: String
         get() = prefs.getString("voice.geminiModel", "gemini-2.0-flash-exp") ?: "gemini-2.0-flash-exp"
         set(value) = prefs.edit().putString("voice.geminiModel", value).apply()

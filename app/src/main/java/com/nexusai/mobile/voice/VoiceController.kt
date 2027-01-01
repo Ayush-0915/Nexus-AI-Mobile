@@ -12,6 +12,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.nexusai.mobile.ai.CloudChatClient
 import com.nexusai.mobile.ai.GeminiLiveClient
+import com.nexusai.mobile.ai.GeminiTtsClient
 import com.nexusai.mobile.core.ChatStore
 import com.nexusai.mobile.core.LanguageGuard
 import com.nexusai.mobile.core.MessageRole
@@ -46,6 +47,7 @@ class VoiceController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val geminiTts = GeminiTtsClient(prefs)
 
     private val _ui = MutableStateFlow(
         VoiceUiState(voiceRepliesEnabled = prefs.voiceRepliesEnabled)
@@ -451,14 +453,49 @@ class VoiceController(
     }
 
     private fun speak(text: String) {
-        if (!ttsReady) {
-            _ui.update { it.copy(state = VoiceState.IDLE) }
+        if (!prefs.voiceRepliesEnabled) {
+            _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f) }
             return
         }
-        val hasDevanagari = text.any { it.code in 0x0900..0x097F }
-        applyTtsLocale(if (hasDevanagari) "hi-IN" else "en-IN")
-        val speakable = text.replace(Regex("[#*_`>]+"), " ").replace(Regex("\\s+"), " ").trim()
-        tts?.speak(speakable, TextToSpeech.QUEUE_FLUSH, null, "nexus_${System.currentTimeMillis()}")
+        // Strictly use Gemini Charon voice as requested (pairs with Groq/any fast brain)
+        val hasGeminiKey = prefs.getApiKey("gemini").isNotEmpty()
+        if (!hasGeminiKey) {
+            _ui.update {
+                it.copy(
+                    state = VoiceState.IDLE,
+                    amplitude = 0f,
+                    activeEngineLabel = "${prefs.activeProviderId} (Add Gemini key for Charon voice)"
+                )
+            }
+            return
+        }
+        scope.launch {
+            _ui.update {
+                it.copy(
+                    state = VoiceState.SPEAKING,
+                    activeEngineLabel = "Speaking · Charon (Gemini TTS)",
+                    amplitude = 0.35f
+                )
+            }
+            val result = geminiTts.synthesizeCharon(text)
+            result.onSuccess { pcm24k ->
+                audioEngine.playPcm24k(pcm24k)
+                // Estimate playback duration for 24 kHz 16-bit mono (48,000 bytes/sec)
+                val durationMs = (pcm24k.size * 1000L) / 48_000L
+                kotlinx.coroutines.delay(durationMs.coerceIn(300L, 60_000L))
+                _ui.update {
+                    if (it.state == VoiceState.SPEAKING) it.copy(state = VoiceState.IDLE, amplitude = 0f) else it
+                }
+            }.onFailure { err ->
+                _ui.update {
+                    it.copy(
+                        state = VoiceState.IDLE,
+                        amplitude = 0f,
+                        activeEngineLabel = "Charon TTS: ${err.message ?: "unavailable"}"
+                    )
+                }
+            }
+        }
     }
 
     fun release() {
