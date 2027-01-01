@@ -27,7 +27,7 @@ const PROVIDERS = [
 const THEMES = [
   { id: "ice", label: "Nexus Ice", note: "Official obsidian + cyan iris & v2 sounds", thumb: "assets/cockpit.jpg" },
   { id: "focus", label: "Deep Focus", note: "Original MIT-licensed 12-point gold lattice", thumb: "assets/deep-focus.jpg" },
-  { id: "sharingan", label: "Mangekyō", note: "Optional crimson mode + real transition video", thumb: "assets/sharingan.jpg" },
+  { id: "sharingan", label: "Mangekyō", note: "Exact Fx.hlsl animated crimson wheel + v2 audio", thumb: "assets/sharingan.jpg" },
 ];
 
 const PAUSE_PHRASES = ["wait", "wait a second", "hold on", "pause", "stop listening", "mute mic", "chup", "ruko", "thoda ruko", "ek second", "रुको", "थोड़ा रुको"];
@@ -117,15 +117,7 @@ function updateWaveform(dt) {
   });
 }
 
-function playTransitionVideo(src) {
-  const vid = $("transitionVideo");
-  vid.src = src;
-  vid.classList.remove("hidden");
-  vid.currentTime = 0;
-  vid.play().catch(() => vid.classList.add("hidden"));
-  vid.onended = () => vid.classList.add("hidden");
-  vid.onerror = () => vid.classList.add("hidden");
-}
+// Theme transitions run natively on the Oculus canvas (no desktop website video popup)
 
 function fmtNum(v) {
   if (Math.abs(v - Math.round(v)) < 1e-9) return String(Math.round(v));
@@ -518,12 +510,10 @@ function applyTheme(id, animate = false) {
     state.deepElapsed = 0;
     if (id === "sharingan") {
       playCue("advanced", true);
-      playTransitionVideo("assets/videos/to-sharingan.mp4");
     } else if (id === "focus") {
       playCue("lattice", true);
     } else {
       playCue("relax", true);
-      if (prev === "sharingan") playTransitionVideo("assets/videos/to-normal.mp4");
     }
   }
   renderThemes();
