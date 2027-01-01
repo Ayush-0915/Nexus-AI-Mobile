@@ -1,0 +1,1044 @@
+import { open as openBox } from "./box.js";
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get: (k, d) => {
+    try { return JSON.parse(localStorage.getItem(k) ?? "null") ?? d; } catch { return d; }
+  },
+  set: (k, v) => localStorage.setItem(k, JSON.stringify(v)),
+};
+
+// Load exact shared audio-visual timing table from assets/cues.json
+const CUES = await fetch("cues.json").then((r) => r.json()).catch(() => ({
+  boot: { cage: [0.46, 0.64, 0.80], gimbal: [1.02, 1.18], lens: 1.40, ignite: 1.72, travel: 2.30, dock: 2.92 },
+  deepen: { unlock: 0.16, cage: [0.66, 0.92, 1.18], spin: 1.95, peak: 3.05, end: 3.9 },
+  relax: { lock: 0.62, end: 0.9 },
+}));
+
+const PROVIDERS = [
+  { id: "gemini", name: "Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.0-flash", note: "Google Gemini free tier. Also powers Gemini Live on Android." },
+  { id: "groq", name: "Groq", base: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", note: "Very fast responses with a free tier." },
+  { id: "openrouter", name: "OpenRouter", base: "https://openrouter.ai/api/v1", model: "meta-llama/llama-3.3-70b-instruct:free", note: "Models ending in ':free' cost nothing." },
+  { id: "openai", name: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini", note: "Pay-as-you-go OpenAI API key." },
+  { id: "anthropic", name: "Claude", base: "https://api.anthropic.com/v1", model: "claude-3-5-sonnet-latest", note: "Note: browser CORS may restrict Anthropic directly; works natively on Android APK." },
+  { id: "custom", name: "Custom", base: "", model: "", note: "Any HTTPS OpenAI-compatible endpoint." },
+];
+
+const THEMES = [
+  { id: "ice", label: "Nexus Ice", note: "Official obsidian + cyan iris & v2 sounds", thumb: "assets/cockpit.jpg" },
+  { id: "focus", label: "Deep Focus", note: "Original MIT-licensed 12-point gold lattice", thumb: "assets/deep-focus.jpg" },
+  { id: "sharingan", label: "Mangekyō", note: "Optional crimson mode + real transition video", thumb: "assets/sharingan.jpg" },
+];
+
+const PAUSE_PHRASES = ["wait", "wait a second", "hold on", "pause", "stop listening", "mute mic", "chup", "ruko", "thoda ruko", "ek second", "रुको", "थोड़ा रुको"];
+const WAKE_PHRASES = ["hey nexus", "nexus", "listen", "unmute", "suno", "सुनो", "नेक्सस"];
+
+const UNIT_FACTORS = {
+  m: ["len", 1], meter: ["len", 1], meters: ["len", 1],
+  km: ["len", 1000], kilometer: ["len", 1000], kilometers: ["len", 1000],
+  cm: ["len", 0.01], mm: ["len", 0.001],
+  mi: ["len", 1609.344], mile: ["len", 1609.344], miles: ["len", 1609.344],
+  ft: ["len", 0.3048], feet: ["len", 0.3048], in: ["len", 0.0254],
+  g: ["mass", 1], kg: ["mass", 1000], lb: ["mass", 453.59237], lbs: ["mass", 453.59237], oz: ["mass", 28.349523125],
+  b: ["data", 1], kb: ["data", 1024], mb: ["data", 1024 ** 2], gb: ["data", 1024 ** 3], tb: ["data", 1024 ** 4],
+};
+
+const CITIES = {
+  tokyo: ["Tokyo", "Asia/Tokyo"],
+  london: ["London", "Europe/London"],
+  "new york": ["New York", "America/New_York"],
+  nyc: ["New York", "America/New_York"],
+  dubai: ["Dubai", "Asia/Dubai"],
+  singapore: ["Singapore", "Asia/Singapore"],
+  paris: ["Paris", "Europe/Paris"],
+  delhi: ["New Delhi", "Asia/Kolkata"],
+  mumbai: ["Mumbai", "Asia/Kolkata"],
+  india: ["India (IST)", "Asia/Kolkata"],
+  sydney: ["Sydney", "Australia/Sydney"],
+  utc: ["UTC", "UTC"],
+};
+
+// Exact Motion.cs easing math
+const sat = (t) => Math.max(0, Math.min(1, t));
+const ease = (t) => { const x = sat(t); return x * x * x * (x * (6 * x - 15) + 10); };
+const out = (t) => 1 - Math.pow(1 - sat(t), 4);
+const seat = (t, at, travel) => { const u = sat((t - at + travel) / travel); return u * u * (2.2 - 1.2 * u); };
+const knockAt = (t, at, f = 26, d = 0.055) => { const u = t - at; return (u < 0 || u > 0.5) ? 0 : Math.exp(-u / d) * Math.sin(u * f * Math.PI * 2); };
+
+let state = {
+  voiceState: "IDLE",
+  amplitude: 0,
+  theme: store.get("nexus.theme", "ice"),
+  lang: store.get("nexus.lang", "hinglish"),
+  provider: store.get("nexus.provider", "gemini"),
+  replies: store.get("nexus.replies", true),
+  sfx: store.get("nexus.sfx", true),
+  messages: store.get("nexus.messages", []),
+  syncKind: "task",
+  bootElapsed: 0,
+  deepElapsed: CUES.deepen.end,
+  turn: 0,
+  wavePhase: 0,
+};
+
+let activeAudio = null;
+function playCue(name, interrupt = false) {
+  if (!state.sfx) return;
+  if (interrupt && activeAudio) {
+    activeAudio.pause();
+    activeAudio = null;
+  }
+  const a = new Audio(`sounds/${name}.wav`);
+  a.volume = 0.45;
+  if (interrupt) activeAudio = a;
+  a.play().catch(() => {});
+}
+
+// Build symmetrical waveform bars matching cockpit.jpg
+const waveWrap = $("waveform");
+const waveBars = [];
+for (let i = 0; i < 21; i++) {
+  const b = document.createElement("div");
+  b.className = "wave-bar";
+  waveWrap.appendChild(b);
+  waveBars.push(b);
+}
+
+function updateWaveform(dt) {
+  const active = state.voiceState === "LISTENING" || state.voiceState === "SPEAKING";
+  if (active) state.wavePhase += dt;
+  const mid = (waveBars.length - 1) / 2;
+  waveBars.forEach((bar, i) => {
+    const dist = Math.abs(i - mid) / mid;
+    const env = Math.max(0.1, 1 - dist * dist);
+    const wave = active ? (0.28 + 0.72 * Math.abs(Math.sin(state.wavePhase * 4.4 + i * 0.65))) * (0.4 + state.amplitude * 0.9) : 0.08;
+    bar.style.height = `${3 + 22 * env * wave}px`;
+    bar.style.opacity = active ? String(0.5 + 0.5 * env) : "0.25";
+  });
+}
+
+function playTransitionVideo(src) {
+  const vid = $("transitionVideo");
+  vid.src = src;
+  vid.classList.remove("hidden");
+  vid.currentTime = 0;
+  vid.play().catch(() => vid.classList.add("hidden"));
+  vid.onended = () => vid.classList.add("hidden");
+  vid.onerror = () => vid.classList.add("hidden");
+}
+
+function fmtNum(v) {
+  if (Math.abs(v - Math.round(v)) < 1e-9) return String(Math.round(v));
+  return v.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+function tryQuickUtility(raw) {
+  const text = raw.trim().toLowerCase().replace(/\?$/, "").trim();
+  if (!text) return null;
+
+  const tm = text.match(/^(?:what(?:'s| is) the )?(?:current )?time in ([a-z ]+)$/);
+  if (tm && CITIES[tm[1].trim()]) {
+    const [label, tz] = CITIES[tm[1].trim()];
+    const str = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit", weekday: "long" }).format(new Date());
+    return `It is ${str} in ${label}.`;
+  }
+
+  const um = text.match(/^(?:convert )?(-?\d+(?:\.\d+)?)\s*([a-z°]+)\s+(?:to|in|into)\s+([a-z°]+)$/);
+  if (um) {
+    const val = Number(um[1]);
+    const from = um[2].replace(/°/g, "");
+    const to = um[3].replace(/°/g, "");
+    if (["c", "celsius"].includes(from) && ["f", "fahrenheit"].includes(to)) return `${fmtNum(val)} C = ${fmtNum(val * 9 / 5 + 32)} F.`;
+    if (["f", "fahrenheit"].includes(from) && ["c", "celsius"].includes(to)) return `${fmtNum(val)} F = ${fmtNum((val - 32) * 5 / 9)} C.`;
+    const a = UNIT_FACTORS[from], b = UNIT_FACTORS[to];
+    if (a && b && a[0] === b[0]) return `${fmtNum(val)} ${from} = ${fmtNum((val * a[1]) / b[1])} ${to}.`;
+  }
+
+  const expr = text.replace(/^(calculate|what is|what's)\s+/, "").replace(/[x×]/g, "*").replace(/÷/g, "/").trim();
+  if (/^[0-9+\-*/().\s]+$/.test(expr) && /[+\-*/]/.test(expr)) {
+    try {
+      const val = Function(`"use strict"; return (${expr});`)();
+      if (Number.isFinite(val)) return fmtNum(val);
+    } catch {}
+  }
+  return null;
+}
+
+function getKey(pid) { return store.get(`nexus.key.${pid}`, ""); }
+function getModel(pid) {
+  const p = PROVIDERS.find((x) => x.id === pid) || PROVIDERS[0];
+  return store.get(`nexus.model.${pid}`, p.model);
+}
+function hasAnyKey() { return PROVIDERS.some((p) => getKey(p.id).trim().length > 0); }
+
+function buildSystemPrompt() {
+  const langRule = state.lang === "en-IN"
+    ? "Always reply strictly in concise Indian English."
+    : state.lang === "hi-IN"
+      ? "Always reply strictly in natural Hindi (Devanagari script)."
+      : "Strictly mirror only English, Hindi (Devanagari), or Hinglish (Roman Hindi + English). Never switch to unrelated languages.";
+  return `You are Nexus AI, a voice-first Android assistant created by Ayushh. ${langRule} Answer first in short spoken-friendly sentences.`;
+}
+
+async function callAi(prompt) {
+  const p = PROVIDERS.find((x) => x.id === state.provider) || PROVIDERS[0];
+  const key = getKey(p.id).trim();
+  const base = (p.id === "custom" ? store.get("nexus.customUrl", "") : p.base).replace(/\/$/, "");
+  const model = getModel(p.id).trim();
+  if (!base.startsWith("https://")) throw new Error("Endpoint must start with https:// (Settings → AI).");
+  if (p.id !== "custom" && !key) throw new Error(`No API key saved for ${p.name}. Open Settings to add one.`);
+
+  const history = state.messages
+    .filter((m) => m.role === "user" || m.role === "assistant")
+    .slice(-10)
+    .map((m) => ({ role: m.role, content: m.text }));
+
+  const res = await fetch(`${base}/chat/completions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+    body: JSON.stringify({
+      model,
+      max_tokens: 700,
+      messages: [{ role: "system", content: buildSystemPrompt() }, ...history, { role: "user", content: prompt }],
+    }),
+  });
+  if (!res.ok) throw new Error(`${p.name} returned HTTP ${res.status}. ${(await res.text()).slice(0, 120)}`);
+  const data = await res.json();
+  return data.choices?.[0]?.message?.content?.trim() || "No response text returned.";
+}
+
+function speak(text) {
+  if (!state.replies || !("speechSynthesis" in window)) return;
+  window.speechSynthesis.cancel();
+  const clean = text.replace(/[#*_`>]+/g, " ");
+  const u = new SpeechSynthesisUtterance(clean);
+  u.lang = /[\u0900-\u097F]/.test(clean) ? "hi-IN" : "en-IN";
+  u.onstart = () => setVoiceState("SPEAKING", "SPEAKING REPLY", 0.52);
+  u.onend = () => setVoiceState("IDLE", "IDLE · READY", 0);
+  u.onerror = () => setVoiceState("IDLE", "IDLE · READY", 0);
+  window.speechSynthesis.speak(u);
+}
+
+function addMsg(role, text, provider = "") {
+  state.messages.push({ id: Date.now() + Math.random(), role, text, provider, at: Date.now() });
+  store.set("nexus.messages", state.messages.slice(-500));
+  renderChat();
+}
+
+function setVoiceState(v, engineLabel, amp = state.amplitude) {
+  state.voiceState = v;
+  state.amplitude = amp;
+  $("hudStatus").textContent = `${v} · ${$("langSelect").selectedOptions[0]?.textContent?.toUpperCase() || "HINGLISH"}`;
+  if (engineLabel) $("engineLabel").textContent = engineLabel.toUpperCase();
+  $("talkBtn").classList.toggle("listening", v === "LISTENING");
+}
+
+async function handleSubmit(raw, fromVoice = false) {
+  const text = raw.trim();
+  if (!text) return;
+  const norm = text.toLowerCase().replace(/[^a-z\u0900-\u097F0-9 ]/g, "").trim();
+
+  if (fromVoice && PAUSE_PHRASES.some((p) => norm === p || norm.startsWith(p + " "))) {
+    playCue("dismiss");
+    stopVoice();
+    setVoiceState("PAUSED", "Paused locally", 0);
+    $("caption").textContent = "Paused locally. Say \"listen\" or tap Talk.";
+    return;
+  }
+
+  $("caption").textContent = `"${text}"`;
+  setVoiceState("THINKING", "Thinking…", 0.28);
+  addMsg("user", text, state.provider);
+
+  const quick = tryQuickUtility(text);
+  if (quick) {
+    addMsg("assistant", quick, "offline");
+    playCue("done");
+    $("caption").textContent = quick;
+    setVoiceState("IDLE", "Offline utility (<5ms)", 0);
+    if (fromVoice) speak(quick);
+    return;
+  }
+
+  try {
+    const reply = await callAi(text);
+    addMsg("assistant", reply, state.provider);
+    playCue("done");
+    $("caption").textContent = reply;
+    setVoiceState("IDLE", `${state.provider} · saved`, 0);
+    speak(reply);
+  } catch (err) {
+    playCue("warning");
+    $("caption").textContent = err.message;
+    setVoiceState("ERROR", "Action needed", 0);
+  }
+}
+
+let recognition = null;
+function stopVoice() {
+  try { recognition?.stop(); } catch {}
+  recognition = null;
+  window.speechSynthesis?.cancel();
+}
+
+function toggleTalk() {
+  if (state.voiceState === "LISTENING") {
+    stopVoice();
+    setVoiceState("IDLE", "Idle · Ready", 0);
+    return;
+  }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    playCue("warning");
+    $("caption").textContent = "Voice recognition requires Chrome/Edge. Type below or test on Android APK.";
+    return;
+  }
+  window.speechSynthesis?.cancel();
+  recognition = new SR();
+  recognition.lang = state.lang === "hi-IN" ? "hi-IN" : "en-IN";
+  recognition.interimResults = true;
+  recognition.maxAlternatives = 1;
+  recognition.onstart = () => {
+    playCue("listen");
+    setVoiceState("LISTENING", `Web Speech (${recognition.lang})`, 0.62);
+    $("caption").textContent = "Listening in English, Hindi, or Hinglish…";
+  };
+  recognition.onresult = (e) => {
+    const transcript = [...e.results].map((r) => r[0].transcript).join("").trim();
+    $("caption").textContent = `"${transcript}"`;
+    if (e.results[e.results.length - 1].isFinal) {
+      playCue("heard");
+      if (state.voiceState === "PAUSED" && WAKE_PHRASES.some((w) => transcript.toLowerCase().includes(w))) {
+        playCue("wake");
+        setVoiceState("LISTENING", "Resumed", 0.55);
+      } else {
+        handleSubmit(transcript, true);
+      }
+    }
+  };
+  recognition.onerror = () => setVoiceState("IDLE", "Idle · Ready", 0);
+  recognition.onend = () => { if (state.voiceState === "LISTENING") setVoiceState("IDLE", "Idle · Ready", 0); };
+  recognition.start();
+}
+
+const nexusLogoImg = new Image();
+nexusLogoImg.src = "assets/nexus-logo.png";
+
+// Exact Fx.hlsl Itachi Mangekyō Sharingan wheel (L(r), R(r) curves + red center gem)
+function drawExactMangekyoWheel(targetCtx, cx, cy, ir, melt = 1) {
+  const wheelAlpha = Math.max(0, Math.min(1, melt * 1.4 - 0.2));
+  const tomoeAlpha = Math.max(0, Math.min(1, 1 - melt * 1.5));
+
+  if (tomoeAlpha > 0.02) {
+    for (let k = 0; k < 3; k++) {
+      const base = (k * Math.PI * 2) / 3 - 0.2 + (1 - melt) * 1.4;
+      const orbitR = ir * 0.575;
+      const hx = cx + Math.sin(base) * orbitR;
+      const hy = cy - Math.cos(base) * orbitR;
+      targetCtx.save();
+      targetCtx.globalAlpha = tomoeAlpha;
+      targetCtx.fillStyle = "#0a0102";
+      targetCtx.strokeStyle = "#ff1a14";
+      targetCtx.lineWidth = Math.max(1.2, ir * 0.02);
+      targetCtx.beginPath();
+      targetCtx.arc(hx, hy, ir * 0.13, 0, Math.PI * 2);
+      targetCtx.fill();
+      targetCtx.stroke();
+      targetCtx.restore();
+    }
+  }
+
+  if (wheelAlpha > 0.02) {
+    const steps = 28, rMin = 0.31, rMax = 0.99;
+    for (let k = 0; k < 3; k++) {
+      const rotOffset = (k * Math.PI * 2) / 3;
+      const leftPts = [], rightPts = [];
+      for (let i = 0; i <= steps; i++) {
+        const rN = rMin + (rMax - rMin) * (i / steps);
+        const u = rN - 0.34;
+        const lAng = -1.047 + 2.27 * u - 0.593 * u * u;
+        const rAng = 0.75 * Math.exp(-(rN - 0.31) / 0.07) - 0.017 + 0.21 * Math.pow(sat((rN - 0.31) / 0.69), 1.2);
+        if (rAng < lAng) break;
+        const radPx = rN * ir * (0.72 + 0.28 * wheelAlpha);
+        leftPts.push([cx + Math.sin(lAng + rotOffset) * radPx, cy - Math.cos(lAng + rotOffset) * radPx]);
+        rightPts.push([cx + Math.sin(rAng + rotOffset) * radPx, cy - Math.cos(rAng + rotOffset) * radPx]);
+      }
+      if (leftPts.length > 2) {
+        targetCtx.save();
+        targetCtx.globalAlpha = wheelAlpha;
+        targetCtx.fillStyle = "#0b0103";
+        targetCtx.strokeStyle = "#ff1f1b";
+        targetCtx.lineWidth = Math.max(1.2, ir * 0.02);
+        targetCtx.beginPath();
+        targetCtx.moveTo(leftPts[0][0], leftPts[0][1]);
+        for (let i = 1; i < leftPts.length; i++) targetCtx.lineTo(leftPts[i][0], leftPts[i][1]);
+        for (let i = rightPts.length - 1; i >= 0; i--) targetCtx.lineTo(rightPts[i][0], rightPts[i][1]);
+        targetCtx.closePath();
+        targetCtx.fill();
+        targetCtx.stroke();
+        targetCtx.restore();
+      }
+    }
+  }
+
+  // Polished central wheel hub (r = 0.325)
+  targetCtx.fillStyle = "#0b0103";
+  targetCtx.strokeStyle = "#ff2420";
+  targetCtx.lineWidth = Math.max(1.2, ir * 0.02);
+  targetCtx.beginPath();
+  targetCtx.arc(cx, cy, ir * 0.325, 0, Math.PI * 2);
+  targetCtx.fill();
+  targetCtx.stroke();
+
+  // Exact crimson center gem from Fx.hlsl (ge = 0.165)
+  const gemR = ir * 0.165;
+  const gg = targetCtx.createRadialGradient(cx - gemR * 0.22, cy - gemR * 0.22, 1, cx, cy, gemR * 1.2);
+  gg.addColorStop(0, "#ff6862");
+  gg.addColorStop(0.55, "#e61010");
+  gg.addColorStop(1, "#4a0306");
+  targetCtx.fillStyle = gg;
+  targetCtx.beginPath();
+  targetCtx.arc(cx, cy, gemR, 0, Math.PI * 2);
+  targetCtx.fill();
+}
+
+function drawGoldLattice(targetCtx, cx, cy, ir, lit = 1) {
+  const R = ir * 0.80;
+  const pts = Array.from({ length: 12 }, (_, j) => {
+    const a = (j * Math.PI * 2) / 12 - Math.PI / 2;
+    return [cx + Math.cos(a) * R, cy + Math.sin(a) * R];
+  });
+  for (let j = 0; j < 12; j++) {
+    const [x1, y1] = pts[j], [x2, y2] = pts[(j + 5) % 12];
+    targetCtx.strokeStyle = "#1a1002"; targetCtx.lineWidth = Math.max(2, ir * 0.045);
+    targetCtx.beginPath(); targetCtx.moveTo(x1, y1); targetCtx.lineTo(x2, y2); targetCtx.stroke();
+    targetCtx.strokeStyle = "#ffe4a8"; targetCtx.globalAlpha = 0.78 * lit; targetCtx.lineWidth = Math.max(1, ir * 0.018);
+    targetCtx.beginPath(); targetCtx.moveTo(x1, y1); targetCtx.lineTo(x2, y2); targetCtx.stroke();
+    targetCtx.globalAlpha = 1;
+  }
+  pts.forEach(([x, y]) => {
+    targetCtx.fillStyle = "#1a1002"; targetCtx.beginPath(); targetCtx.arc(x, y, ir * 0.055, 0, Math.PI * 2); targetCtx.fill();
+    targetCtx.fillStyle = "#f5b85c"; targetCtx.beginPath(); targetCtx.arc(x, y, ir * 0.03, 0, Math.PI * 2); targetCtx.fill();
+  });
+  targetCtx.strokeStyle = "#f5b85c"; targetCtx.lineWidth = Math.max(1.5, ir * 0.028);
+  targetCtx.beginPath(); targetCtx.arc(cx, cy, R, 0, Math.PI * 2); targetCtx.stroke();
+}
+
+function drawAnimatedLogo(targetCanvas, angleRad) {
+  if (!targetCanvas) return;
+  const c = targetCanvas.getContext("2d");
+  const w = targetCanvas.width, h = targetCanvas.height, cx = w / 2, cy = h / 2, r = Math.min(w, h) * 0.47;
+  c.clearRect(0, 0, w, h);
+
+  c.save();
+  c.translate(cx, cy);
+  c.rotate(angleRad);
+  if (state.theme === "ice") {
+    if (nexusLogoImg.complete && nexusLogoImg.naturalWidth > 0) {
+      c.drawImage(nexusLogoImg, -r, -r, r * 2, r * 2);
+    }
+  } else {
+    const grad = c.createRadialGradient(0, 0, r * 0.1, 0, 0, r);
+    if (state.theme === "sharingan") {
+      grad.addColorStop(0, "#760409");
+      grad.addColorStop(0.65, "#f2120f");
+      grad.addColorStop(1, "#420408");
+    } else {
+      grad.addColorStop(0, "#1a1002");
+      grad.addColorStop(0.6, "#ffa326");
+      grad.addColorStop(1, "#3a2104");
+    }
+    c.fillStyle = grad;
+    c.beginPath(); c.arc(0, 0, r, 0, Math.PI * 2); c.fill();
+    if (state.theme === "sharingan") drawExactMangekyoWheel(c, 0, 0, r * 0.94, 1);
+    else drawGoldLattice(c, 0, 0, r * 0.92, 1);
+    c.strokeStyle = state.theme === "sharingan" ? "#ff3b3f" : "#f5b85c";
+    c.lineWidth = Math.max(2, w * 0.03);
+    c.beginPath(); c.arc(0, 0, r * 0.96, 0, Math.PI * 2); c.stroke();
+  }
+  c.restore();
+}
+
+// --- Theme switcher with real v2 sound cues + pure-black transition videos ---
+function applyTheme(id, animate = false) {
+  const prev = state.theme;
+  state.theme = id;
+  store.set("nexus.theme", id);
+  document.body.dataset.theme = id;
+
+  const found = THEMES.find((t) => t.id === id) || THEMES[0];
+  $("themeBtn").textContent = found.label.toUpperCase();
+
+  if (animate && prev !== id) {
+    state.deepElapsed = 0;
+    if (id === "sharingan") {
+      playCue("advanced", true);
+      playTransitionVideo("assets/videos/to-sharingan.mp4");
+    } else if (id === "focus") {
+      playCue("lattice", true);
+    } else {
+      playCue("relax", true);
+      if (prev === "sharingan") playTransitionVideo("assets/videos/to-normal.mp4");
+    }
+  }
+  renderThemes();
+}
+
+function renderThemes() {
+  $("themeList").replaceChildren(...THEMES.map((t) => {
+    const btn = document.createElement("button");
+    btn.className = `theme-opt ${t.id === state.theme ? "active" : ""}`;
+    btn.innerHTML = `<img class="theme-thumb" src="${t.thumb}" alt="${t.label}" /><div><strong>${t.label}</strong><small>${t.note}</small></div>`;
+    btn.onclick = () => applyTheme(t.id, true);
+    return btn;
+  }));
+}
+
+function renderProviders() {
+  $("providerGrid").replaceChildren(...PROVIDERS.map((p) => {
+    const btn = document.createElement("button");
+    btn.className = `prov-btn ${p.id === state.provider ? "active" : ""}`;
+    btn.textContent = p.name;
+    btn.onclick = () => {
+      state.provider = p.id;
+      store.set("nexus.provider", p.id);
+      playCue("tick");
+      syncProviderFields();
+      renderProviders();
+    };
+    return btn;
+  }));
+  syncProviderFields();
+}
+
+function syncProviderFields() {
+  const p = PROVIDERS.find((x) => x.id === state.provider) || PROVIDERS[0];
+  $("providerNote").textContent = p.note;
+  $("apiKeyInput").value = getKey(p.id);
+  $("modelInput").value = getModel(p.id);
+  $("customUrlInput").value = store.get("nexus.customUrl", "");
+  $("customUrlInput").classList.toggle("hidden", p.id !== "custom");
+  $("keyBanner").classList.toggle("hidden", hasAnyKey());
+  $("savedMsg").textContent = "";
+}
+
+function renderChat() {
+  const q = $("searchInput").value.trim().toLowerCase();
+  const rows = state.messages.filter((m) => !q || m.text.toLowerCase().includes(q));
+  const list = $("chatList");
+  if (!rows.length) {
+    list.innerHTML = `<p class="sub-note" style="margin:auto;text-align:center;">Every voice and typed conversation is saved here privately.</p>`;
+    return;
+  }
+  list.replaceChildren(...rows.map((m) => {
+    const d = document.createElement("div");
+    d.className = `msg ${m.role === "user" ? "user" : ""}`;
+    const time = new Date(m.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    d.innerHTML = `<div></div><small>${m.role === "user" ? "You" : "Nexus AI"} · ${time}${m.provider ? ` · ${m.provider}` : ""}</small>`;
+    d.firstChild.textContent = m.text;
+    return d;
+  }));
+  list.scrollTop = list.scrollHeight;
+}
+
+// --- Encrypted PC Sync ---
+async function syncPc() {
+  const url = store.get("sync.url", "");
+  const key = store.get("sync.key", "");
+  $("syncUnpaired").classList.toggle("hidden", Boolean(url && key));
+  $("syncPaired").classList.toggle("hidden", !Boolean(url && key));
+  if (!url || !key) return;
+  $("syncUrlLabel").textContent = url;
+  const box = await openBox(key);
+  for (const item of [...store.get("sync.queue", [])]) {
+    const sealed = await box.seal("inbox:" + item.id, item);
+    const r = await fetch(`${url}/v1/inbox`, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + box.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ id: item.id, box: sealed }),
+    });
+    if (r.ok) store.set("sync.queue", store.get("sync.queue", []).filter((x) => x.id !== item.id));
+  }
+  const r = await fetch(`${url}/v1/snapshot`, { headers: { Authorization: "Bearer " + box.token } });
+  if (r.ok) {
+    const d = await r.json();
+    const s = await box.unseal("snapshot:" + d.seq, d.box);
+    store.set("sync.snap", { ...s, seq: d.seq });
+    $("syncStatusText").textContent = "Synced securely.";
+  } else if (r.status === 401) {
+    $("syncStatusText").textContent = "Access withdrawn by PC. Re-pair from desktop Settings.";
+  }
+  renderSync();
+}
+
+function renderSync() {
+  const snap = store.get("sync.snap", null);
+  const queue = store.get("sync.queue", []);
+  $("snapLead").textContent = snap?.lead || "Waiting for your PC's first encrypted snapshot.";
+  $("snapWhy").textContent = snap?.why || "";
+  $("leadDoneBtn").classList.toggle("hidden", !snap?.leadId);
+  $("leadDoneBtn").onclick = () => queueSyncItem({ kind: "done", task: snap.leadId, title: snap.lead });
+  $("snapNext").replaceChildren(...(snap?.next || []).map((t) => {
+    const div = document.createElement("div");
+    div.className = "next-item";
+    div.innerHTML = `<div><strong></strong><div class="sub-note"></div></div><button class="pill-btn">DONE</button>`;
+    div.querySelector("strong").textContent = t.title;
+    div.querySelector(".sub-note").textContent = t.when;
+    div.querySelector("button").onclick = () => queueSyncItem({ kind: "done", task: t.id, title: t.title });
+    return div;
+  }));
+  $("queueList").textContent = queue.length ? `Waiting for PC (${queue.length}): ${queue.map((x) => x.text || x.title).join(", ")}` : "";
+}
+
+function queueSyncItem(item) {
+  const q = store.get("sync.queue", []);
+  q.push({ ...item, id: crypto.randomUUID(), at: Date.now() });
+  store.set("sync.queue", q);
+  playCue("task");
+  renderSync();
+  syncPc().catch(() => { $("syncStatusText").textContent = "Queued offline (will send when reachable)."; });
+}
+
+// --- Exact Oculus.cs + Fx.hlsl + Motion.cs Canvas Renderer ---
+const canvas = $("orbCanvas");
+const ctx = canvas.getContext("2d");
+let lastTs = 0;
+
+function drawViewfinder(cx, cy, half, bracketColor, lineColor) {
+  const len = half * 0.16;
+  ctx.strokeStyle = bracketColor;
+  ctx.lineWidth = 3;
+  [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([sx, sy]) => {
+    const x = cx + sx * half, y = cy + sy * half;
+    ctx.beginPath();
+    ctx.moveTo(x - sx * len, y);
+    ctx.lineTo(x, y);
+    ctx.lineTo(x, y - sy * len);
+    ctx.stroke();
+  });
+  ctx.strokeStyle = lineColor;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(cx - half * 1.18, cy); ctx.lineTo(cx - half * 0.82, cy);
+  ctx.moveTo(cx + half * 0.82, cy); ctx.lineTo(cx + half * 1.18, cy);
+  ctx.stroke();
+  ctx.fillStyle = bracketColor;
+  ctx.beginPath();
+  ctx.arc(cx - half * 1.12, cy, 3.2, 0, Math.PI * 2);
+  ctx.arc(cx + half * 1.12, cy, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawTiltedOrbits(cx, cy, rad, turn, core, pale, alpha, near) {
+  for (let i = 0; i < 2; i++) {
+    const sg = i === 0 ? 1 : -1;
+    const rot = sg * (0.56 + turn * 0.45);
+    const rx = rad, ry = rad * 0.42;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rot);
+    ctx.strokeStyle = core;
+    ctx.globalAlpha = (near ? 0.78 : 0.28) * alpha;
+    ctx.lineWidth = near ? 2.8 : 1.8;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, near ? 0 : Math.PI, near ? Math.PI : Math.PI * 2);
+    ctx.stroke();
+
+    const theta = (turn * 1.7 + i * 2.4) % (Math.PI * 2);
+    const isFront = Math.sin(theta) >= 0;
+    if (isFront === near) {
+      const dx = Math.cos(theta) * rx, dy = Math.sin(theta) * ry;
+      ctx.globalAlpha = 0.7 * alpha;
+      ctx.fillStyle = core;
+      ctx.beginPath(); ctx.arc(dx, dy, near ? 12 : 7, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = pale;
+      ctx.beginPath(); ctx.arc(dx, dy, near ? 4.2 : 2.6, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function drawOrb(ts) {
+  const dt = Math.min(0.05, (ts - lastTs) / 1000 || 0.016);
+  lastTs = ts;
+
+  if (state.bootElapsed < CUES.boot.dock) state.bootElapsed = Math.min(CUES.boot.dock, state.bootElapsed + dt);
+  if (state.deepElapsed < CUES.deepen.end) state.deepElapsed = Math.min(CUES.deepen.end, state.deepElapsed + dt);
+
+  const turnRate = state.voiceState === "THINKING" ? 0.95 : state.voiceState === "SPEAKING" ? 0.48 : state.voiceState === "LISTENING" ? 0.34 : state.voiceState === "PAUSED" ? 0.05 : state.theme === "sharingan" ? 0.28 : 0.16;
+  state.turn += dt * turnRate;
+  updateWaveform(dt);
+  drawAnimatedLogo($("brandLogoCanvas"), state.turn * 1.4);
+  drawAnimatedLogo($("heroLogoCanvas"), state.turn * 1.1);
+
+  const tBoot = state.bootElapsed;
+  const booting = tBoot < CUES.boot.dock;
+  const isDeep = state.theme !== "ice";
+  const tDeep = isDeep ? state.deepElapsed : CUES.deepen.end;
+  const flood = isDeep ? sat((tDeep - CUES.deepen.unlock) / 0.62) : 0;
+  const open = isDeep ? out((tDeep - CUES.deepen.unlock) / 0.5) : 0;
+  const lit = booting ? ease((tBoot - CUES.boot.ignite) / 0.35) : 1;
+  const melt = isDeep ? ease((tDeep - CUES.deepen.spin - 0.38) / (CUES.deepen.peak - CUES.deepen.spin - 0.38)) : 0;
+
+  let flash = 0;
+  if (booting && tBoot >= CUES.boot.ignite) flash = Math.max(flash, Math.exp(-(tBoot - CUES.boot.ignite) / 0.16));
+  if (isDeep && tDeep >= CUES.deepen.peak) flash = Math.max(flash, Math.exp(-(tDeep - CUES.deepen.peak) / 0.22));
+  if (isDeep) CUES.deepen.cage.forEach((k) => { if (tDeep > k) flash = Math.max(flash, 0.28 * Math.exp(-(tDeep - k) / 0.10)); });
+
+  let knock = 0;
+  if (booting) {
+    CUES.boot.cage.forEach((k, i) => { knock += knockAt(tBoot, k) * (i % 2 === 0 ? 1 : -1); });
+    knock += knockAt(tBoot, CUES.boot.lens);
+  }
+  if (isDeep) knock += knockAt(tDeep, CUES.deepen.peak) * 1.6;
+
+  const css = getComputedStyle(document.body);
+  const accent = css.getPropertyValue("--accent").trim();
+  const core = css.getPropertyValue("--core").trim();
+  const pale = css.getPropertyValue("--pale").trim();
+
+  const w = canvas.width, h = canvas.height;
+  const cx = w / 2 + knock * 3.5, cy = h / 2;
+  const r = w * 0.32;
+  const active = ["LISTENING", "SPEAKING", "THINKING"].includes(state.voiceState);
+  const pulse = active ? 1 + Math.sin(ts / 260) * 0.035 + state.amplitude * 0.06 : 1;
+
+  ctx.clearRect(0, 0, w, h);
+
+  // 1. Corner viewfinder brackets + crosshairs
+  drawViewfinder(cx, cy, r * 1.38, pale + "b8", core + "68");
+
+  // 2. Outer radial glow + flash
+  const glowR = r * 1.58 * pulse;
+  const gg = ctx.createRadialGradient(cx, cy, r * 0.1, cx, cy, glowR);
+  gg.addColorStop(0, core + (active ? "66" : "38"));
+  gg.addColorStop(0.55, core + "14");
+  gg.addColorStop(1, "transparent");
+  ctx.fillStyle = gg;
+  ctx.beginPath(); ctx.arc(cx, cy, glowR, 0, Math.PI * 2); ctx.fill();
+
+  if (flash > 0.01) {
+    const fg = ctx.createRadialGradient(cx, cy, 4, cx, cy, r * 2.1);
+    fg.addColorStop(0, core + Math.round(flash * 140).toString(16).padStart(2, "0"));
+    fg.addColorStop(1, "transparent");
+    ctx.fillStyle = fg;
+    ctx.beginPath(); ctx.arc(cx, cy, r * 2.1, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // 3. Obsidian housing disc
+  const bg = ctx.createRadialGradient(cx, cy, 8, cx, cy, r * 1.1);
+  bg.addColorStop(0, state.theme === "sharingan" ? "#260408" : state.theme === "focus" ? "#201304" : "#04162c");
+  bg.addColorStop(1, "#05070b");
+  ctx.fillStyle = bg;
+  ctx.beginPath(); ctx.arc(cx, cy, r * 1.1, 0, Math.PI * 2); ctx.fill();
+
+  // 4. Far tilted 3D orbits
+  const orbitAlpha = isDeep ? 0.35 + 0.65 * open : active ? 0.52 : 0.24;
+  drawTiltedOrbits(cx, cy, r * 1.24, state.turn, core, pale, orbitAlpha, false);
+
+  // 5. Gimbal inner dial + 120-tick calibrated outer scale
+  const ga = booting ? seat(tBoot, CUES.boot.gimbal[0], 0.36) : 1;
+  const gb = booting ? seat(tBoot, CUES.boot.gimbal[1], 0.36) : 1;
+  if (ga > 0) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(-state.turn * 0.32);
+    for (let i = 0; i < 72; i++) {
+      const a = (i * 5 * Math.PI) / 180;
+      const maj = i % 6 === 0;
+      ctx.strokeStyle = pale;
+      ctx.globalAlpha = (maj ? 0.72 : 0.32) * ga;
+      ctx.lineWidth = maj ? 2.4 : 1.2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * r * 0.70, Math.sin(a) * r * 0.70);
+      ctx.lineTo(Math.cos(a) * r * (maj ? 0.77 : 0.745), Math.sin(a) * r * (maj ? 0.77 : 0.745));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if (gb > 0) {
+    const scaleR = r * (1.06 + open * 0.08);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(state.turn * 0.14);
+    ctx.strokeStyle = core;
+    ctx.globalAlpha = 0.55 * gb;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(0, 0, r * (1.01 + open * 0.08), 0, Math.PI * 2); ctx.stroke();
+    for (let i = 0; i < 120; i++) {
+      const a = (i * 3 * Math.PI) / 180;
+      const maj = i % 10 === 0, mid = i % 5 === 0;
+      ctx.strokeStyle = pale;
+      ctx.globalAlpha = (maj ? 0.92 : mid ? 0.55 : 0.26) * gb;
+      ctx.lineWidth = maj ? 2.6 : 1.2;
+      const len = maj ? 14 : mid ? 9 : 5;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * scaleR, Math.sin(a) * scaleR);
+      ctx.lineTo(Math.cos(a) * (scaleR + len), Math.sin(a) * (scaleR + len));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 6. Three unequal cage segments (exact Oculus.cs Parts)
+  const parts = [[-20, 88], [100, 172], [184, 328]];
+  const deepTurn = [38, -318, 41];
+  parts.forEach(([a0, a1], idx) => {
+    const q = booting ? seat(tBoot, CUES.boot.cage[idx], 0.40) : 1;
+    if (q <= 0) return;
+    const hot = booting && tBoot > CUES.boot.cage[idx] ? Math.exp(-(tBoot - CUES.boot.cage[idx]) / 0.16) : 0;
+    const rad = r * (0.86 + open * (0.03 + idx * 0.03)) + (1 - q) * r * 0.35;
+    const rot = ((open * deepTurn[idx]) * Math.PI) / 180 + state.turn * (idx === 1 ? -0.45 : 0.36);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rot);
+    ctx.strokeStyle = core;
+    ctx.globalAlpha = Math.min(1, (0.78 + 0.22 * hot) * q);
+    ctx.lineWidth = 6 + 3 * hot;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(0, 0, rad * pulse, ((a0 + 5) * Math.PI) / 180, ((a1 - 5) * Math.PI) / 180);
+    ctx.stroke();
+    ctx.strokeStyle = pale;
+    ctx.globalAlpha = 0.72 * q;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, (rad - 8) * pulse, ((a0 + 7) * Math.PI) / 180, ((a1 - 7) * Math.PI) / 180);
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  // 7. Iris bowl + radial fibres + exact theme centerpiece
+  const lens = booting ? seat(tBoot, CUES.boot.lens, 0.34) : 1;
+  if (lens > 0) {
+    const ir = r * 0.59 * (0.82 + 0.18 * lens) * pulse;
+    const ig = ctx.createRadialGradient(cx, cy, ir * 0.12, cx, cy, ir);
+    if (state.theme === "sharingan") {
+      ig.addColorStop(0, "#760409");
+      ig.addColorStop(0.55, "#f2120f");
+      ig.addColorStop(1, "#4f050b");
+    } else if (state.theme === "focus") {
+      ig.addColorStop(0, "#1a1002");
+      ig.addColorStop(0.58, "#ffa326");
+      ig.addColorStop(1, "#3a2104");
+    } else {
+      ig.addColorStop(0, "#010a16");
+      ig.addColorStop(0.62, "#2494ff");
+      ig.addColorStop(1, "#07284e");
+    }
+    ctx.fillStyle = ig;
+    ctx.globalAlpha = Math.max(0.25, lit);
+    ctx.beginPath(); ctx.arc(cx, cy, ir, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1;
+
+    if (state.theme === "sharingan") {
+      ctx.strokeStyle = "rgba(74, 4, 10, 0.55)";
+      ctx.lineWidth = ir * 0.20;
+      ctx.beginPath(); ctx.arc(cx, cy, ir * 0.88, 0, Math.PI * 2); ctx.stroke();
+    }
+
+    // Radial fibres
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(state.turn * 0.25);
+    for (let i = 0; i < 48; i++) {
+      const a = (i * Math.PI * 2) / 48;
+      ctx.strokeStyle = pale;
+      ctx.globalAlpha = (i % 3 === 0 ? 0.45 : 0.18) * lit;
+      ctx.lineWidth = i % 3 === 0 ? 2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * ir * 0.34, Math.sin(a) * ir * 0.34);
+      ctx.lineTo(Math.cos(a) * ir * (i % 3 === 0 ? 0.94 : 0.86), Math.sin(a) * ir * (i % 3 === 0 ? 0.94 : 0.86));
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3.2;
+    ctx.beginPath(); ctx.arc(cx, cy, ir, 0, Math.PI * 2); ctx.stroke();
+
+    // Center pattern
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(state.turn * (state.voiceState === "THINKING" ? -1.1 : state.theme === "sharingan" ? 0.65 : 0.38));
+    if (state.theme === "focus") {
+      drawGoldLattice(ctx, 0, 0, ir, lit);
+    } else if (state.theme === "sharingan") {
+      drawExactMangekyoWheel(ctx, 0, 0, ir, melt);
+    } else {
+      [[20, 135], [200, 315]].forEach(([a, b], i) => {
+        ctx.strokeStyle = i === 0 ? pale : accent;
+        ctx.lineWidth = 3.8;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.arc(0, 0, ir * 0.72, (a * Math.PI) / 180, (b * Math.PI) / 180);
+        ctx.stroke();
+      });
+    }
+    ctx.restore();
+
+    // Pupil core (Sharingans use the exact raised red center gem inside drawExactMangekyoWheel)
+    if (state.theme !== "sharingan") {
+      const pr = ir * (state.voiceState === "LISTENING" ? 0.26 : state.voiceState === "THINKING" ? 0.19 : state.voiceState === "PAUSED" ? 0.14 : 0.22);
+      ctx.fillStyle = "#05070b";
+      ctx.beginPath(); ctx.arc(cx, cy, pr, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = accent; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.arc(cx, cy, pr, 0, Math.PI * 2); ctx.stroke();
+
+      const pg = ctx.createRadialGradient(cx, cy, 1, cx, cy, pr * 0.72);
+      pg.addColorStop(0, pale);
+      pg.addColorStop(0.55, core);
+      pg.addColorStop(1, "transparent");
+      ctx.fillStyle = pg;
+      ctx.beginPath(); ctx.arc(cx, cy, pr * 0.72, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Glass dome specular highlight (matching Fx.hlsl Lw)
+    const sg = ctx.createRadialGradient(cx - ir * 0.34, cy - ir * 0.38, 2, cx - ir * 0.34, cy - ir * 0.38, ir * 0.34);
+    sg.addColorStop(0, "rgba(255,255,255,0.45)");
+    sg.addColorStop(1, "transparent");
+    ctx.fillStyle = sg;
+    ctx.beginPath(); ctx.ellipse(cx - ir * 0.32, cy - ir * 0.38, ir * 0.28, ir * 0.18, -0.45, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // 8. Peak shockwave ring + horizontal lens flare streak
+  if (isDeep && tDeep > CUES.deepen.peak && tDeep < CUES.deepen.peak + 0.7) {
+    const u = (tDeep - CUES.deepen.peak) / 0.7;
+    ctx.strokeStyle = core;
+    ctx.globalAlpha = (1 - u) * (1 - u);
+    ctx.lineWidth = 4 * (1 - u) + 1;
+    ctx.beginPath(); ctx.arc(cx, cy, r * (1.12 + 1.1 * out(u)), 0, Math.PI * 2); ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  if (isDeep && flood > 0.25) {
+    const fa = Math.min(0.8, Math.max(flash, 0.18) * flood);
+    const fl = ctx.createLinearGradient(cx - r * 1.9, cy, cx + r * 1.9, cy);
+    fl.addColorStop(0, "transparent");
+    fl.addColorStop(0.45, core);
+    fl.addColorStop(0.5, pale);
+    fl.addColorStop(0.55, core);
+    fl.addColorStop(1, "transparent");
+    ctx.save();
+    ctx.globalAlpha = fa;
+    ctx.fillStyle = fl;
+    ctx.fillRect(cx - r * 1.9, cy - 3.5, r * 3.8, 7);
+    ctx.restore();
+  }
+
+  // 9. Near tilted 3D orbits
+  drawTiltedOrbits(cx, cy, r * 1.24, state.turn, core, pale, orbitAlpha, true);
+
+  // 10. Thinking scanner arcs
+  if (state.voiceState === "THINKING") {
+    const sr = r * (1.02 + open * 0.08);
+    const head = (state.turn * 4.8) % (Math.PI * 2);
+    ctx.strokeStyle = pale; ctx.lineWidth = 4.6; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.arc(cx, cy, sr, head, head + 1.2); ctx.stroke();
+    ctx.strokeStyle = accent; ctx.lineWidth = 3.8;
+    ctx.beginPath(); ctx.arc(cx, cy, sr, head + Math.PI, head + Math.PI + 0.8); ctx.stroke();
+  }
+
+  requestAnimationFrame(drawOrb);
+}
+
+// --- Event wiring ---
+document.querySelectorAll(".dock-btn").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll(".dock-btn").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
+    btn.classList.add("active");
+    $(`tab-${btn.dataset.tab}`).classList.add("active");
+    playCue("tick");
+    if (btn.dataset.tab === "sync") syncPc().catch(() => {});
+  };
+});
+
+$("toggleFrameBtn").onclick = () => document.body.classList.toggle("fullscreen");
+$("replayBootBtn").onclick = () => { state.bootElapsed = 0; playCue("startup", true); };
+$("themeBtn").onclick = () => {
+  const idx = THEMES.findIndex((t) => t.id === state.theme);
+  applyTheme(THEMES[(idx + 1) % THEMES.length].id, true);
+};
+$("voiceReplyBtn").onclick = () => {
+  state.replies = !state.replies;
+  store.set("nexus.replies", state.replies);
+  $("repliesSwitch").checked = state.replies;
+  $("voiceReplyBtn").textContent = state.replies ? "🔊" : "🔇";
+  if (!state.replies) window.speechSynthesis?.cancel();
+};
+$("keyBanner").onclick = () => { document.querySelector('.dock-btn[data-tab="settings"]').click(); playCue("panel"); };
+$("orbCanvas").onclick = toggleTalk;
+$("talkBtn").onclick = toggleTalk;
+$("pauseBtn").onclick = () => {
+  stopVoice();
+  playCue("dismiss");
+  setVoiceState("PAUSED", "Paused locally", 0);
+  $("caption").textContent = "Paused locally. Say \"listen\" or tap Talk.";
+};
+document.querySelectorAll(".chip").forEach((c) => { c.onclick = () => handleSubmit(c.dataset.q, false); });
+$("cockpitForm").onsubmit = (e) => { e.preventDefault(); const v = $("cockpitInput").value; $("cockpitInput").value = ""; handleSubmit(v, false); };
+$("chatForm").onsubmit = (e) => { e.preventDefault(); const v = $("chatInput").value; $("chatInput").value = ""; handleSubmit(v, false); };
+$("searchInput").oninput = renderChat;
+$("exportBtn").onclick = () => {
+  const md = "# Nexus AI Mobile Chat History\n\n" + state.messages.map((m) => `### ${m.role === "user" ? "You" : "Nexus AI"}\n${m.text}\n`).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
+  a.download = "nexus-ai-chat.md";
+  a.click();
+};
+$("clearChatBtn").onclick = () => { state.messages = []; store.set("nexus.messages", []); renderChat(); playCue("dismiss"); };
+$("saveKeyBtn").onclick = () => {
+  store.set(`nexus.key.${state.provider}`, $("apiKeyInput").value.trim());
+  store.set(`nexus.model.${state.provider}`, $("modelInput").value.trim());
+  if (state.provider === "custom") store.set("nexus.customUrl", $("customUrlInput").value.trim());
+  $("keyBanner").classList.toggle("hidden", hasAnyKey());
+  $("savedMsg").textContent = `Saved ${state.provider} locally.`;
+  playCue("done");
+};
+$("langSelect").value = state.lang;
+$("langSelect").onchange = () => { state.lang = $("langSelect").value; store.set("nexus.lang", state.lang); setVoiceState(state.voiceState); playCue("shift"); };
+$("repliesSwitch").checked = state.replies;
+$("repliesSwitch").onchange = () => { state.replies = $("repliesSwitch").checked; store.set("nexus.replies", state.replies); $("voiceReplyBtn").textContent = state.replies ? "🔊" : "🔇"; };
+$("sfxSwitch").checked = state.sfx;
+$("sfxSwitch").onchange = () => { state.sfx = $("sfxSwitch").checked; store.set("nexus.sfx", state.sfx); };
+$("pairBtn").onclick = () => {
+  const raw = $("pairLinkInput").value.trim();
+  const idx = raw.indexOf("#k=");
+  const url = idx > 0 ? raw.slice(0, idx).replace(/\/$/, "") : "";
+  const key = idx > 0 ? raw.slice(idx + 3).trim() : "";
+  if (!url.startsWith("https://") || !/^[A-Za-z0-9_-]{43}$/.test(key)) {
+    $("pairErr").textContent = "Invalid link. Expected https://…/#k=<43-char key>.";
+    playCue("warning");
+    return;
+  }
+  store.set("sync.url", url);
+  store.set("sync.key", key);
+  $("pairLinkInput").value = "";
+  $("pairErr").textContent = "";
+  playCue("activate");
+  syncPc().catch(() => {});
+};
+$("unpairBtn").onclick = () => {
+  localStorage.removeItem("sync.url");
+  localStorage.removeItem("sync.key");
+  localStorage.removeItem("sync.snap");
+  localStorage.removeItem("sync.queue");
+  playCue("dismiss");
+  syncPc().catch(() => {});
+};
+$("syncNowBtn").onclick = () => syncPc().catch(() => { $("syncStatusText").textContent = "Offline."; });
+$("kindTaskBtn").onclick = () => { state.syncKind = "task"; $("kindTaskBtn").classList.add("active"); $("kindNoteBtn").classList.remove("active"); $("syncItemInput").placeholder = "Add a task for your PC…"; };
+$("kindNoteBtn").onclick = () => { state.syncKind = "note"; $("kindNoteBtn").classList.add("active"); $("kindTaskBtn").classList.remove("active"); $("syncItemInput").placeholder = "Save a note to your PC…"; };
+$("queueBtn").onclick = () => {
+  const text = $("syncItemInput").value.trim();
+  if (!text) return;
+  $("syncItemInput").value = "";
+  queueSyncItem({ kind: state.syncKind, text });
+};
+
+applyTheme(state.theme, false);
+renderProviders();
+renderChat();
+$("voiceReplyBtn").textContent = state.replies ? "🔊" : "🔇";
+requestAnimationFrame(drawOrb);

@@ -1,0 +1,9 @@
+<resources>
+    <color name="nexus_ground">#FF070A0F</color>
+    <color name="nexus_surface">#FF0F1621</color>
+    <color name="nexus_signal">#FF80DBED</color>
+    <color name="nexus_cyan">#FF2494FF</color>
+    <color name="nexus_gold">#FFFFA326</color>
+    <color name="nexus_crimson">#FFFF2126</color>
+    <color name="nexus_ice">#FFF1F6F9</color>
+</resources>

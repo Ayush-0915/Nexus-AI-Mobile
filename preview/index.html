@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#070a0f" />
+  <title>Nexus AI · Mobile Android Preview</title>
+  <link rel="icon" href="assets/nexus-logo.png" />
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body data-theme="ice">
+  <div class="blueprint-grid" aria-hidden="true"></div>
+  <div class="stage">
+    <aside class="desktop-meta">
+      <div class="badge">ANDROID KOTLIN · OFFICIAL ASSETS &amp; V2 AUDIO</div>
+      <div class="hero-sculpture-wrap">
+        <canvas id="heroLogoCanvas" width="236" height="236" class="hero-logo-canvas" aria-label="Nexus AI animated logo"></canvas>
+      </div>
+      <h1>Nexus AI <span>Mobile</span></h1>
+      <p>Mirroring the exact Windows Nexus AI colour palette (<code>Fx.hlsl</code>), <strong>v2 synthesized sound cues</strong>, <strong>cues.json</strong> boot/deepen/relax physics, official artwork, and pure-black recorded transition animations.</p>
+      <ul class="meta-list">
+        <li><strong>Palette:</strong> <code>#070A0F</code> · <code>#2494FF</code> / <code>#80DBED</code> · <code>#FFA326</code> · <code>#FF2126</code></li>
+        <li><strong>Audio:</strong> 19 authentic Nexus v2 WAV cues + <code>cues.json</code></li>
+        <li><strong>Transitions:</strong> Real <code>to-sharingan.mp4</code> &amp; <code>to-normal.mp4</code></li>
+        <li><strong>APK CI:</strong> <code>.github/workflows/android-apk.yml</code></li>
+      </ul>
+      <div class="meta-actions">
+        <button id="toggleFrameBtn" class="ghost-btn">Toggle Full Screen</button>
+        <button id="replayBootBtn" class="ghost-btn">Replay Boot Assembly</button>
+      </div>
+    </aside>
+
+    <div class="phone-shell" id="phoneShell">
+      <div class="phone-notch" aria-hidden="true"></div>
+      <div class="phone-screen">
+        <div class="phone-grid" aria-hidden="true"></div>
+
+        <!-- Seamless pure-black transition video overlay for Sharingan <-> Normal -->
+        <video id="transitionVideo" class="transition-video hidden" playsinline muted preload="auto"></video>
+
+        <!-- COCKPIT -->
+        <section id="tab-cockpit" class="screen active">
+          <header class="chamfer-card hud-top">
+            <div class="brand-row">
+              <canvas id="brandLogoCanvas" width="84" height="84" class="brand-avatar" aria-label="Nexus AI animated logo"></canvas>
+              <div>
+                <div class="brand">NEXUS AI</div>
+                <div class="hud-sub" id="hudStatus">READY · ENGLISH / HINDI / HINGLISH</div>
+              </div>
+            </div>
+            <div class="hud-actions">
+              <button id="themeBtn" class="pill-btn">NEXUS ICE</button>
+              <button id="voiceReplyBtn" class="icon-btn" title="Toggle spoken replies">🔊</button>
+            </div>
+          </header>
+
+          <button id="keyBanner" class="chamfer-card key-banner hidden">
+            Add a Gemini, Groq, or OpenRouter key in Settings to unlock AI voice replies. Offline math, units &amp; world clock already work.
+          </button>
+
+          <div class="orb-wrap">
+            <canvas id="orbCanvas" width="600" height="600" title="Tap to talk"></canvas>
+            <div class="waveform" id="waveform" aria-hidden="true"></div>
+            <div class="chamfer-card caption-card">
+              <div id="caption" class="caption">Tap the Oculus or ask anything.</div>
+              <div id="engineLabel" class="engine-label">IDLE · OFFLINE READY</div>
+            </div>
+          </div>
+
+          <div class="quick-chips">
+            <button class="chip" data-q="time in tokyo">Time in Tokyo</button>
+            <button class="chip" data-q="15 km in miles">15 km in miles</button>
+            <button class="chip" data-q="128 * 45">128 * 45</button>
+          </div>
+
+          <div class="voice-controls">
+            <button id="pauseBtn" class="circle-sm" title="Pause listening">⏸</button>
+            <button id="talkBtn" class="circle-lg" title="Talk / stop">🎙</button>
+          </div>
+
+          <form id="cockpitForm" class="input-bar">
+            <input id="cockpitInput" type="text" placeholder="Type in English, Hindi, or Hinglish…" autocomplete="off" />
+            <button type="submit" class="send-btn" title="Send">➤</button>
+          </form>
+        </section>
+
+        <!-- CHAT -->
+        <section id="tab-chat" class="screen">
+          <header class="screen-head">
+            <div>
+              <div class="brand">CHAT HISTORY</div>
+              <div class="sub-note">Auto-saved locally on device</div>
+            </div>
+            <div class="head-icons">
+              <button id="exportBtn" class="icon-btn" title="Export Markdown">⤓</button>
+              <button id="clearChatBtn" class="icon-btn" title="Clear history">🗑</button>
+            </div>
+          </header>
+          <input id="searchInput" class="field" type="search" placeholder="Search saved messages…" />
+          <div id="chatList" class="chat-list"></div>
+          <form id="chatForm" class="input-bar">
+            <input id="chatInput" type="text" placeholder="Ask Nexus AI…" autocomplete="off" />
+            <button type="submit" class="send-btn">➤</button>
+          </form>
+        </section>
+
+        <!-- PC SYNC -->
+        <section id="tab-sync" class="screen scroll-y">
+          <div class="brand">ENCRYPTED PC SYNC</div>
+          <p class="sub-note">Optional zero-knowledge link to your Windows Nexus AI PC via your own Cloudflare mailbox (HKDF + AES-256-GCM).</p>
+
+          <div id="syncUnpaired" class="chamfer-card stack">
+            <h3>Pair with Windows PC</h3>
+            <p class="sub-note">On Windows, open Nexus AI Settings → Connections → Phone and paste the pairing link (<code>https://…/#k=…</code>).</p>
+            <input id="pairLinkInput" class="field" type="text" placeholder="https://your-node.workers.dev/#k=…" />
+            <div id="pairErr" class="err-text"></div>
+            <button id="pairBtn" class="primary-btn">PAIR SECURELY</button>
+          </div>
+
+          <div id="syncPaired" class="hidden">
+            <div class="sync-bar">
+              <span id="syncUrlLabel" class="green-label"></span>
+              <button id="syncNowBtn" class="pill-btn">SYNC</button>
+              <button id="unpairBtn" class="pill-btn muted">UNPAIR</button>
+            </div>
+            <div id="syncStatusText" class="sub-note"></div>
+            <div class="chamfer-card stack">
+              <div class="micro">FROM YOUR PC</div>
+              <div id="snapLead" class="lead-text">Waiting for first snapshot.</div>
+              <div id="snapWhy" class="sub-note"></div>
+              <button id="leadDoneBtn" class="pill-btn hidden">MARK DONE</button>
+            </div>
+            <div id="snapNext" class="next-list"></div>
+            <div class="chamfer-card stack">
+              <div class="row-gap">
+                <button id="kindTaskBtn" class="pill-btn active">Task</button>
+                <button id="kindNoteBtn" class="pill-btn">Note / Remember</button>
+              </div>
+              <input id="syncItemInput" class="field" type="text" placeholder="Add a task for your PC…" />
+              <button id="queueBtn" class="primary-btn">QUEUE ENCRYPTED ITEM</button>
+            </div>
+            <div id="queueList" class="sub-note"></div>
+          </div>
+        </section>
+
+        <!-- SETTINGS -->
+        <section id="tab-settings" class="screen scroll-y">
+          <div class="brand">SETTINGS</div>
+
+          <div class="chamfer-card stack">
+            <div class="micro">AI PROVIDER (LOCAL ONLY)</div>
+            <div class="provider-grid" id="providerGrid"></div>
+            <p id="providerNote" class="sub-note"></p>
+            <input id="customUrlInput" class="field hidden" type="url" placeholder="https://your-endpoint/v1" />
+            <input id="apiKeyInput" class="field" type="password" placeholder="API key…" autocomplete="off" />
+            <input id="modelInput" class="field" type="text" placeholder="Model ID…" />
+            <button id="saveKeyBtn" class="primary-btn">SAVE PROVIDER KEY</button>
+            <div id="savedMsg" class="green-label"></div>
+          </div>
+
+          <div class="chamfer-card stack">
+            <div class="micro">VOICE &amp; LANGUAGE LOCK</div>
+            <select id="langSelect" class="field">
+              <option value="hinglish">English / Hindi / Hinglish</option>
+              <option value="en-IN">English (India)</option>
+              <option value="hi-IN">Hindi (हिन्दी)</option>
+            </select>
+            <label class="switch-row">
+              <span>Spoken replies</span>
+              <input id="repliesSwitch" type="checkbox" checked />
+            </label>
+            <label class="switch-row">
+              <span>Original Nexus v2 sound cues</span>
+              <input id="sfxSwitch" type="checkbox" checked />
+            </label>
+          </div>
+
+          <div class="chamfer-card stack">
+            <div class="micro">OCULUS THEME &amp; TRANSITIONS</div>
+            <div id="themeList" class="theme-list"></div>
+          </div>
+
+          <p class="footer-note">Nexus AI Android v0.1.0 · Zero telemetry · MIT License · Developed by Ayushh</p>
+        </section>
+
+        <!-- FLOATING CHAMFERED BOTTOM DOCK -->
+        <nav class="dock">
+          <button class="dock-btn active" data-tab="cockpit"><span>◉</span><small>COCKPIT</small></button>
+          <button class="dock-btn" data-tab="chat"><span>◫</span><small>CHAT</small></button>
+          <button class="dock-btn" data-tab="sync"><span>⇅</span><small>PC SYNC</small></button>
+          <button class="dock-btn" data-tab="settings"><span>⚙</span><small>SETTINGS</small></button>
+        </nav>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

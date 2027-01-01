@@ -1,0 +1,285 @@
+package com.nexusai.mobile.ui.screens
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.nexusai.mobile.R
+import com.nexusai.mobile.core.AiProvider
+import com.nexusai.mobile.core.EyeTheme
+import com.nexusai.mobile.core.LanguageMode
+import com.nexusai.mobile.core.SecurePrefs
+import com.nexusai.mobile.core.VoiceEngine
+import com.nexusai.mobile.ui.components.BlueprintBackdrop
+import com.nexusai.mobile.ui.components.ChamferGlassCard
+import com.nexusai.mobile.ui.theme.AnekFont
+import com.nexusai.mobile.ui.theme.NexusColors
+import com.nexusai.mobile.ui.theme.OxaniumFont
+
+@Composable
+fun SettingsScreen(
+    prefs: SecurePrefs,
+    eyeTheme: EyeTheme,
+    languageMode: LanguageMode,
+    onThemeChange: (EyeTheme) -> Unit,
+    onLanguageChange: (LanguageMode) -> Unit,
+    onVoiceRepliesChange: (Boolean) -> Unit
+) {
+    val accent = NexusColors.accentFor(eyeTheme)
+    var selectedProviderId by remember { mutableStateOf(prefs.activeProviderId) }
+    val provider = AiProvider.byId(selectedProviderId)
+    var apiKey by remember(selectedProviderId) { mutableStateOf(prefs.getApiKey(selectedProviderId)) }
+    var model by remember(selectedProviderId) { mutableStateOf(prefs.getModel(selectedProviderId)) }
+    var customUrl by remember { mutableStateOf(prefs.customBaseUrl) }
+    var voiceEngine by remember { mutableStateOf(prefs.voiceEngine) }
+    var sfxEnabled by remember { mutableStateOf(prefs.soundEffectsEnabled) }
+    var repliesEnabled by remember { mutableStateOf(prefs.voiceRepliesEnabled) }
+    var savedBanner by remember { mutableStateOf("") }
+
+    BlueprintBackdrop(eyeTheme = eyeTheme) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text("SETTINGS", fontFamily = OxaniumFont, fontSize = 15.sp, letterSpacing = 2.sp, color = accent)
+
+            // AI Provider & Key
+            ChamferGlassCard(eyeTheme = eyeTheme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("AI PROVIDER (KEYSTORE ENCRYPTED)", fontFamily = OxaniumFont, fontSize = 10.sp, letterSpacing = 1.2.sp, color = accent)
+                    AiProvider.ALL.chunked(3).forEach { row ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            row.forEach { p ->
+                                val active = p.id == selectedProviderId
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (active) accent.copy(0.18f) else NexusColors.Bg)
+                                        .border(1.dp, if (active) accent else NexusColors.LineDim, RoundedCornerShape(4.dp))
+                                        .clickable {
+                                            selectedProviderId = p.id
+                                            prefs.activeProviderId = p.id
+                                            savedBanner = ""
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(p.name.substringBefore(" "), fontFamily = OxaniumFont, fontSize = 10.sp, color = if (active) accent else NexusColors.InkDim)
+                                }
+                            }
+                        }
+                    }
+
+                    Text(provider.note, fontFamily = AnekFont, fontSize = 12.sp, color = NexusColors.InkDim)
+
+                    if (provider.id == "custom") {
+                        OutlinedTextField(
+                            value = customUrl,
+                            onValueChange = { customUrl = it },
+                            label = { Text("HTTPS Base URL") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(6.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = accent,
+                                unfocusedBorderColor = NexusColors.borderFor(eyeTheme),
+                                focusedTextColor = NexusColors.Ice,
+                                unfocusedTextColor = NexusColors.Ice
+                            )
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = apiKey,
+                        onValueChange = { apiKey = it },
+                        label = { Text("${provider.name} API Key") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(6.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accent,
+                            unfocusedBorderColor = NexusColors.borderFor(eyeTheme),
+                            focusedTextColor = NexusColors.Ice,
+                            unfocusedTextColor = NexusColors.Ice
+                        )
+                    )
+
+                    OutlinedTextField(
+                        value = model,
+                        onValueChange = { model = it },
+                        label = { Text("Model ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(6.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accent,
+                            unfocusedBorderColor = NexusColors.borderFor(eyeTheme),
+                            focusedTextColor = NexusColors.Ice,
+                            unfocusedTextColor = NexusColors.Ice
+                        )
+                    )
+
+                    Button(
+                        onClick = {
+                            prefs.activeProviderId = selectedProviderId
+                            prefs.setApiKey(selectedProviderId, apiKey)
+                            prefs.setModel(selectedProviderId, model)
+                            if (selectedProviderId == "custom") prefs.customBaseUrl = customUrl
+                            savedBanner = "Saved ${provider.name} locally."
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = NexusColors.BgDeep),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("SAVE PROVIDER KEY", fontFamily = OxaniumFont)
+                    }
+                    if (savedBanner.isNotBlank()) Text(savedBanner, fontFamily = AnekFont, fontSize = 12.sp, color = NexusColors.Green)
+                }
+            }
+
+            // Voice & Language Lock
+            ChamferGlassCard(eyeTheme = eyeTheme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("VOICE & LANGUAGE LOCK", fontFamily = OxaniumFont, fontSize = 10.sp, letterSpacing = 1.2.sp, color = accent)
+                    VoiceEngine.entries.forEach { engine ->
+                        val selected = engine == voiceEngine
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (selected) accent.copy(0.14f) else NexusColors.Bg)
+                                .border(1.dp, if (selected) accent else NexusColors.LineDim, RoundedCornerShape(4.dp))
+                                .clickable { voiceEngine = engine; prefs.voiceEngine = engine }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(engine.label, fontFamily = AnekFont, fontSize = 14.sp, color = if (selected) accent else NexusColors.Ice)
+                        }
+                    }
+
+                    Spacer(Modifier.height(2.dp))
+                    Text("LANGUAGE LOCK", fontFamily = OxaniumFont, fontSize = 10.sp, color = NexusColors.InkDim)
+                    LanguageMode.entries.forEach { lang ->
+                        val selected = lang == languageMode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (selected) accent.copy(0.14f) else NexusColors.Bg)
+                                .border(1.dp, if (selected) accent else NexusColors.LineDim, RoundedCornerShape(4.dp))
+                                .clickable { onLanguageChange(lang) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(lang.label, fontFamily = AnekFont, fontSize = 14.sp, color = if (selected) accent else NexusColors.Ice)
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Spoken replies", fontFamily = AnekFont, fontSize = 14.sp, color = NexusColors.Ice)
+                        Switch(
+                            checked = repliesEnabled,
+                            onCheckedChange = { repliesEnabled = it; onVoiceRepliesChange(it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = NexusColors.BgDeep, checkedTrackColor = accent)
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Original Nexus v2 sound cues", fontFamily = AnekFont, fontSize = 14.sp, color = NexusColors.Ice)
+                        Switch(
+                            checked = sfxEnabled,
+                            onCheckedChange = { sfxEnabled = it; prefs.soundEffectsEnabled = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = NexusColors.BgDeep, checkedTrackColor = accent)
+                        )
+                    }
+                }
+            }
+
+            // Aperture Mode selector with real desktop Nexus AI preview screenshots
+            ChamferGlassCard(eyeTheme = eyeTheme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("OCULUS THEME & TRANSITIONS", fontFamily = OxaniumFont, fontSize = 10.sp, letterSpacing = 1.2.sp, color = accent)
+                    EyeTheme.entries.forEach { t ->
+                        val selected = t == eyeTheme
+                        val tAccent = NexusColors.accentFor(t)
+                        val previewRes = when (t) {
+                            EyeTheme.ICE_BLUE -> R.drawable.hud_cockpit
+                            EyeTheme.DEEP_FOCUS -> R.drawable.hud_deep_focus
+                            EyeTheme.SHARINGAN -> R.drawable.hud_sharingan
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (selected) tAccent.copy(0.14f) else NexusColors.Bg)
+                                .border(1.dp, if (selected) tAccent else NexusColors.LineDim, RoundedCornerShape(6.dp))
+                                .clickable { onThemeChange(t) }
+                                .padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Image(
+                                painter = painterResource(previewRes),
+                                contentDescription = t.label,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(width = 76.dp, height = 46.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .border(0.8.dp, tAccent.copy(0.45f), RoundedCornerShape(4.dp))
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(t.label, fontFamily = OxaniumFont, fontSize = 12.sp, color = if (selected) tAccent else NexusColors.Ice)
+                                Text(t.note, fontFamily = AnekFont, fontSize = 11.5.sp, color = NexusColors.InkDim)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "Nexus AI Android v0.1.0 · Zero telemetry · MIT License · Developed by Ayushh",
+                fontFamily = OxaniumFont,
+                fontSize = 10.sp,
+                color = NexusColors.InkFaint
+            )
+        }
+    }
+}

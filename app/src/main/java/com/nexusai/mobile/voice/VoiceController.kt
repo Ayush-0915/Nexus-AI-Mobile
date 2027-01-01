@@ -1,0 +1,468 @@
+package com.nexusai.mobile.voice
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import com.nexusai.mobile.ai.CloudChatClient
+import com.nexusai.mobile.ai.GeminiLiveClient
+import com.nexusai.mobile.core.ChatStore
+import com.nexusai.mobile.core.LanguageGuard
+import com.nexusai.mobile.core.MessageRole
+import com.nexusai.mobile.core.QuickUtilities
+import com.nexusai.mobile.core.SecurePrefs
+import com.nexusai.mobile.core.VoiceEngine
+import com.nexusai.mobile.core.VoiceState
+import com.nexusai.mobile.core.VoiceUiState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+/**
+ * Coordinates Nexus AI's mobile voice chain:
+ * 1) Instant offline utilities (math, units, world clock) & local pause/wake commands ("wait", "listen").
+ * 2) Gemini Live bidirectional voice (`Charon`) when configured.
+ * 3) Automatic fallback to Android `SpeechRecognizer` + `TextToSpeech` (en-IN / hi-IN) + BYO cloud chat.
+ */
+class VoiceController(
+    private val context: Context,
+    private val prefs: SecurePrefs,
+    private val chatStore: ChatStore,
+    private val cloudChat: CloudChatClient,
+    private val sfx: SoundFx,
+    private val onChatUpdated: () -> Unit
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val _ui = MutableStateFlow(
+        VoiceUiState(voiceRepliesEnabled = prefs.voiceRepliesEnabled)
+    )
+    val ui: StateFlow<VoiceUiState> = _ui.asStateFlow()
+
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var geminiLive: GeminiLiveClient? = null
+    private var liveUserBuffer = StringBuilder()
+    private var liveAssistantBuffer = StringBuilder()
+
+    private val audioEngine = AudioEngine(
+        onMicFrame = { pcm -> geminiLive?.sendPcm16k(pcm) },
+        onAmplitude = { level, _ ->
+            _ui.update { it.copy(amplitude = level) }
+        }
+    )
+
+    init {
+        initTts()
+    }
+
+    private fun initTts() {
+        tts = TextToSpeech(context) { status ->
+            ttsReady = (status == TextToSpeech.SUCCESS)
+            if (ttsReady) {
+                applyTtsLocale(prefs.languageMode.bcp47)
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        _ui.update { it.copy(state = VoiceState.SPEAKING, amplitude = 0.45f) }
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        _ui.update {
+                            if (it.state == VoiceState.SPEAKING) {
+                                it.copy(state = VoiceState.IDLE, amplitude = 0f)
+                            } else it
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f) }
+                    }
+                })
+            }
+        }
+    }
+
+    private fun applyTtsLocale(bcp47: String) {
+        val locale = Locale.forLanguageTag(bcp47)
+        val result = tts?.setLanguage(locale)
+        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts?.setLanguage(Locale("en", "IN"))
+        }
+    }
+
+    fun setVoiceRepliesEnabled(enabled: Boolean) {
+        prefs.voiceRepliesEnabled = enabled
+        _ui.update { it.copy(voiceRepliesEnabled = enabled) }
+        if (!enabled) {
+            tts?.stop()
+            audioEngine.stopPlayback()
+        }
+    }
+
+    fun toggleListening() {
+        when (_ui.value.state) {
+            VoiceState.LISTENING -> stopListening()
+            VoiceState.SPEAKING -> interruptAndListen()
+            VoiceState.PAUSED, VoiceState.IDLE, VoiceState.ERROR -> startListening()
+            VoiceState.THINKING -> {
+                stopAll()
+                _ui.update { it.copy(state = VoiceState.IDLE, errorText = null) }
+            }
+        }
+    }
+
+    fun pauseListening() {
+        stopAll()
+        sfx.play(SoundFx.Cue.CLOSE)
+        _ui.update {
+            it.copy(
+                state = VoiceState.PAUSED,
+                activeEngineLabel = "Paused",
+                amplitude = 0f,
+                liveCaption = "Paused — tap Talk or say \"listen\""
+            )
+        }
+    }
+
+    fun startListening() {
+        stopAll()
+        _ui.update { it.copy(errorText = null, liveCaption = "", assistantCaption = "") }
+
+        val canTryLive = prefs.voiceEngine != VoiceEngine.DEVICE &&
+            prefs.getApiKey("gemini").isNotEmpty()
+
+        if (canTryLive) {
+            startGeminiLive()
+        } else {
+            startDeviceSpeechRecognizer()
+        }
+    }
+
+    fun stopListening() {
+        audioEngine.stopCapture()
+        geminiLive?.close()
+        geminiLive = null
+        mainHandler.post {
+            runCatching { speechRecognizer?.stopListening() }
+        }
+        _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f) }
+    }
+
+    fun stopAll() {
+        audioEngine.release()
+        geminiLive?.close()
+        geminiLive = null
+        mainHandler.post {
+            runCatching { speechRecognizer?.cancel() }
+            runCatching { tts?.stop() }
+        }
+    }
+
+    private fun interruptAndListen() {
+        audioEngine.stopPlayback()
+        mainHandler.post { runCatching { tts?.stop() } }
+        startListening()
+    }
+
+    private fun startGeminiLive() {
+        sfx.play(SoundFx.Cue.LISTEN)
+        _ui.update {
+            it.copy(
+                state = VoiceState.LISTENING,
+                activeEngineLabel = "Gemini Live (connecting…)"
+            )
+        }
+        liveUserBuffer.clear()
+        liveAssistantBuffer.clear()
+
+        geminiLive = GeminiLiveClient(prefs, object : GeminiLiveClient.Listener {
+            override fun onReady() {
+                val started = audioEngine.startCapture()
+                if (!started) {
+                    mainHandler.post {
+                        geminiLive?.close()
+                        geminiLive = null
+                        startDeviceSpeechRecognizer()
+                    }
+                    return
+                }
+                _ui.update {
+                    it.copy(
+                        state = VoiceState.LISTENING,
+                        activeEngineLabel = "Gemini Live · ${prefs.geminiVoiceName}"
+                    )
+                }
+            }
+
+            override fun onUserTranscript(text: String) {
+                if (!LanguageGuard.isAllowedScript(text)) return
+                liveUserBuffer.append(text)
+                val heard = liveUserBuffer.toString().trim()
+                _ui.update { it.copy(liveCaption = heard) }
+                if (LanguageGuard.isPauseCommand(heard)) {
+                    mainHandler.post { pauseListening() }
+                }
+            }
+
+            override fun onAssistantTranscript(text: String) {
+                liveAssistantBuffer.append(text)
+                _ui.update {
+                    it.copy(
+                        state = VoiceState.SPEAKING,
+                        assistantCaption = liveAssistantBuffer.toString().trim()
+                    )
+                }
+            }
+
+            override fun onAudioPcm24k(pcm: ByteArray) {
+                if (prefs.voiceRepliesEnabled) {
+                    audioEngine.playPcm24k(pcm)
+                }
+            }
+
+            override fun onInterrupted() {
+                audioEngine.stopPlayback()
+                liveAssistantBuffer.clear()
+                _ui.update { it.copy(state = VoiceState.LISTENING) }
+            }
+
+            override fun onTurnComplete() {
+                val userText = liveUserBuffer.toString().trim()
+                val replyText = liveAssistantBuffer.toString().trim()
+                liveUserBuffer.clear()
+                liveAssistantBuffer.clear()
+
+                if (userText.isNotEmpty() || replyText.isNotEmpty()) {
+                    scope.launch(Dispatchers.IO) {
+                        if (userText.isNotEmpty()) {
+                            chatStore.append(MessageRole.USER, userText, "gemini-live", prefs.languageMode.id, true)
+                        }
+                        if (replyText.isNotEmpty()) {
+                            chatStore.append(MessageRole.ASSISTANT, replyText, "gemini-live", prefs.languageMode.id, true)
+                        }
+                        onChatUpdated()
+                    }
+                }
+                _ui.update { it.copy(state = VoiceState.LISTENING, amplitude = 0f) }
+            }
+
+            override fun onClosed(reason: String) {
+                audioEngine.stopCapture()
+                audioEngine.stopPlayback()
+                geminiLive = null
+                mainHandler.post {
+                    if (prefs.voiceEngine == VoiceEngine.AUTO && _ui.value.state == VoiceState.LISTENING) {
+                        _ui.update { it.copy(errorText = "$reason — switched to device speech.") }
+                        startDeviceSpeechRecognizer()
+                    } else if (_ui.value.state != VoiceState.PAUSED) {
+                        _ui.update {
+                            it.copy(
+                                state = VoiceState.IDLE,
+                                activeEngineLabel = "Idle",
+                                errorText = reason,
+                                amplitude = 0f
+                            )
+                        }
+                    }
+                }
+            }
+        }).apply { connect() }
+    }
+
+    private fun startDeviceSpeechRecognizer() {
+        mainHandler.post {
+            if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                sfx.play(SoundFx.Cue.WARN)
+                _ui.update {
+                    it.copy(
+                        state = VoiceState.ERROR,
+                        errorText = "Speech recognition unavailable on this device."
+                    )
+                }
+                return@post
+            }
+            if (speechRecognizer == null) {
+                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context)
+            }
+            speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    sfx.play(SoundFx.Cue.LISTEN)
+                    _ui.update {
+                        it.copy(
+                            state = VoiceState.LISTENING,
+                            activeEngineLabel = "Device Speech (${prefs.languageMode.bcp47})"
+                        )
+                    }
+                }
+
+                override fun onBeginningOfSpeech() = Unit
+
+                override fun onRmsChanged(rmsdB: Float) {
+                    val norm = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                    _ui.update { it.copy(amplitude = norm) }
+                }
+
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onEndOfSpeech() {
+                    _ui.update { it.copy(state = VoiceState.THINKING, amplitude = 0f) }
+                }
+
+                override fun onError(error: Int) {
+                    _ui.update {
+                        it.copy(
+                            state = VoiceState.IDLE,
+                            amplitude = 0f,
+                            errorText = if (error == SpeechRecognizer.ERROR_NO_MATCH) null
+                            else "Mic error ($error). Tap Talk to retry."
+                        )
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    val heard = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    if (heard.isEmpty()) {
+                        _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f) }
+                        return
+                    }
+                    if (!LanguageGuard.isAllowedScript(heard)) {
+                        _ui.update { it.copy(state = VoiceState.IDLE, errorText = "Ignored noisy clip outside English/Hindi.") }
+                        return
+                    }
+                    sfx.play(SoundFx.Cue.HEARD)
+                    submitText(heard, fromVoice = true)
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partial = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        .orEmpty()
+                    if (partial.isNotEmpty()) {
+                        _ui.update { it.copy(liveCaption = partial) }
+                    }
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            })
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.languageMode.bcp47)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            }
+            speechRecognizer?.startListening(intent)
+        }
+    }
+
+    fun submitText(rawText: String, fromVoice: Boolean = false) {
+        val text = rawText.trim()
+        if (text.isEmpty()) return
+
+        if (fromVoice && LanguageGuard.isPauseCommand(text)) {
+            pauseListening()
+            return
+        }
+        if (fromVoice && _ui.value.state == VoiceState.PAUSED && LanguageGuard.isWakeCommand(text)) {
+            sfx.play(SoundFx.Cue.WAKE)
+            startListening()
+            return
+        }
+
+        scope.launch {
+            val isDeep = text.length > 140 || text.contains("explain", true) || text.contains("debug", true)
+            _ui.update {
+                it.copy(
+                    state = VoiceState.THINKING,
+                    liveCaption = text,
+                    errorText = null,
+                    isDeepReasoning = isDeep
+                )
+            }
+
+            chatStore.append(MessageRole.USER, text, prefs.activeProviderId, prefs.languageMode.id, fromVoice)
+            onChatUpdated()
+
+            // Instant offline path (< 5 ms)
+            val quick = QuickUtilities.tryAnswer(text)
+            if (quick != null) {
+                chatStore.append(MessageRole.ASSISTANT, quick, "offline", prefs.languageMode.id, fromVoice)
+                onChatUpdated()
+                sfx.play(SoundFx.Cue.DONE)
+                _ui.update {
+                    it.copy(
+                        state = if (prefs.voiceRepliesEnabled && fromVoice) VoiceState.SPEAKING else VoiceState.IDLE,
+                        assistantCaption = quick,
+                        activeEngineLabel = "Offline utility",
+                        isDeepReasoning = false
+                    )
+                }
+                if (prefs.voiceRepliesEnabled && fromVoice) speak(quick)
+                return@launch
+            }
+
+            // Cloud BYO AI path
+            val history = chatStore.listRecent(16)
+            val result = cloudChat.complete(history, text)
+            result.onSuccess { reply ->
+                chatStore.append(MessageRole.ASSISTANT, reply, prefs.activeProviderId, prefs.languageMode.id, fromVoice)
+                onChatUpdated()
+                sfx.play(SoundFx.Cue.DONE)
+                _ui.update {
+                    it.copy(
+                        state = if (prefs.voiceRepliesEnabled) VoiceState.SPEAKING else VoiceState.IDLE,
+                        assistantCaption = reply,
+                        activeEngineLabel = prefs.activeProviderId,
+                        isDeepReasoning = false
+                    )
+                }
+                if (prefs.voiceRepliesEnabled) speak(reply)
+            }.onFailure { err ->
+                sfx.play(SoundFx.Cue.ERROR)
+                val msg = err.message ?: "Request failed."
+                _ui.update {
+                    it.copy(
+                        state = VoiceState.ERROR,
+                        errorText = msg,
+                        isDeepReasoning = false
+                    )
+                }
+            }
+        }
+    }
+
+    private fun speak(text: String) {
+        if (!ttsReady) {
+            _ui.update { it.copy(state = VoiceState.IDLE) }
+            return
+        }
+        val hasDevanagari = text.any { it.code in 0x0900..0x097F }
+        applyTtsLocale(if (hasDevanagari) "hi-IN" else "en-IN")
+        val speakable = text.replace(Regex("[#*_`>]+"), " ").replace(Regex("\\s+"), " ").trim()
+        tts?.speak(speakable, TextToSpeech.QUEUE_FLUSH, null, "nexus_${System.currentTimeMillis()}")
+    }
+
+    fun release() {
+        stopAll()
+        tts?.shutdown()
+    }
+}
