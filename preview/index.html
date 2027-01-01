@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#070a0f" />
   <title>Nexus AI · Mobile Android Preview</title>
   <link rel="icon" href="assets/nexus-logo.png" />
-  <link rel="stylesheet" href="app.css?v=9" />
+  <link rel="stylesheet" href="app.css?v=10" />
 </head>
 <body data-theme="ice">
   <div class="blueprint-grid" aria-hidden="true"></div>
@@ -157,6 +157,10 @@
 
           <div class="chamfer-card stack">
             <div class="micro">VOICE &amp; LANGUAGE LOCK</div>
+            <p class="sub-note"><strong>STT + Brain:</strong> Groq (Whisper + Llama 3.3) · <strong>Voice ONLY:</strong> Gemini <strong>Charon</strong> TTS.</p>
+            <input id="charonKeyInput" class="field" type="password" placeholder="Gemini API key (Charon voice ONLY)…" autocomplete="off" />
+            <button id="saveCharonKeyBtn" class="pill-btn">SAVE CHARON VOICE KEY</button>
+            <div id="charonSavedMsg" class="green-label"></div>
             <select id="langSelect" class="field">
               <option value="hinglish">English / Hindi / Hinglish</option>
               <option value="en-IN">English (India)</option>
@@ -166,7 +170,6 @@
               <span>Voice: <strong>Charon (Gemini TTS)</strong></span>
               <input id="repliesSwitch" type="checkbox" checked />
             </label>
-            <p class="sub-note"><strong>STT + Brain:</strong> Groq (Whisper + Llama 3.3) · <strong>Voice ONLY:</strong> Gemini <strong>Charon</strong> TTS.</p>
             <label class="switch-row">
               <span>Original Nexus v2 sound cues</span>
               <input id="sfxSwitch" type="checkbox" checked />
@@ -191,6 +194,6 @@
       </div>
     </div>
   </div>
-  <script type="module" src="app.js?v=9"></script>
+  <script type="module" src="app.js?v=10"></script>
 </body>
 </html>

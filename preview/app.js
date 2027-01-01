@@ -70,7 +70,8 @@ let state = {
   amplitude: 0,
   theme: store.get("nexus.theme", "ice"),
   lang: store.get("nexus.lang", "hinglish"),
-  provider: store.get("nexus.provider", "groq"),
+  // Always prefer Groq for chat/STT when a Groq key is saved (Gemini key is reserved for Charon TTS!)
+  provider: store.get("nexus.key.groq", "") ? "groq" : store.get("nexus.provider", "groq"),
   replies: store.get("nexus.replies", true),
   sfx: store.get("nexus.sfx", true),
   messages: store.get("nexus.messages", []),
@@ -1034,6 +1035,7 @@ function syncProviderFields() {
   $("providerNote").textContent = p.note;
   $("apiKeyInput").value = getKey(p.id);
   $("modelInput").value = getModel(p.id);
+  if ($("charonKeyInput")) $("charonKeyInput").value = getKey("gemini");
   $("customUrlInput").value = store.get("nexus.customUrl", "");
   $("customUrlInput").classList.toggle("hidden", p.id !== "custom");
   $("keyBanner").classList.toggle("hidden", hasAnyKey());
@@ -1536,10 +1538,25 @@ $("saveKeyBtn").onclick = () => {
   store.set(`nexus.key.${state.provider}`, $("apiKeyInput").value.trim());
   store.set(`nexus.model.${state.provider}`, $("modelInput").value.trim());
   if (state.provider === "custom") store.set("nexus.customUrl", $("customUrlInput").value.trim());
+  if (state.provider === "gemini" && $("charonKeyInput")) $("charonKeyInput").value = $("apiKeyInput").value.trim();
   $("keyBanner").classList.toggle("hidden", hasAnyKey());
   $("savedMsg").textContent = `Saved ${state.provider} locally.`;
   playCue("done");
 };
+if ($("saveCharonKeyBtn")) {
+  $("saveCharonKeyBtn").onclick = () => {
+    const k = $("charonKeyInput").value.trim();
+    store.set("nexus.key.gemini", k);
+    // Keep Groq selected for chat/STT if a Groq key is saved
+    if (getKey("groq").trim()) {
+      state.provider = "groq";
+      store.set("nexus.provider", "groq");
+      renderProviders();
+    }
+    $("charonSavedMsg").textContent = k ? "Saved Gemini key for Charon TTS ONLY." : "Cleared Charon TTS key.";
+    playCue("done");
+  };
+}
 $("langSelect").value = state.lang;
 $("langSelect").onchange = () => { state.lang = $("langSelect").value; store.set("nexus.lang", state.lang); setVoiceState(state.voiceState); playCue("shift"); };
 $("repliesSwitch").checked = state.replies;

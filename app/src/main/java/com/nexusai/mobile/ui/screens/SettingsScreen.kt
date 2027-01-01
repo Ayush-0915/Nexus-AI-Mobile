@@ -67,6 +67,8 @@ fun SettingsScreen(
     var model by remember(selectedProviderId) { mutableStateOf(prefs.getModel(selectedProviderId)) }
     var customUrl by remember { mutableStateOf(prefs.customBaseUrl) }
     var voiceEngine by remember { mutableStateOf(prefs.voiceEngine) }
+    var charonKey by remember { mutableStateOf(prefs.getApiKey("gemini")) }
+    var charonSavedMsg by remember { mutableStateOf("") }
     var sfxEnabled by remember { mutableStateOf(prefs.soundEffectsEnabled) }
     var repliesEnabled by remember { mutableStateOf(prefs.voiceRepliesEnabled) }
     var savedBanner by remember { mutableStateOf("") }
@@ -182,6 +184,43 @@ fun SettingsScreen(
             ChamferGlassCard(eyeTheme = eyeTheme) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("VOICE & LANGUAGE LOCK", fontFamily = OxaniumFont, fontSize = 10.sp, letterSpacing = 1.2.sp, color = accent)
+                    Text(
+                        "STT + Brain: Groq (Whisper + Llama 3.3) · Voice ONLY: Gemini Charon TTS",
+                        fontFamily = AnekFont,
+                        fontSize = 12.sp,
+                        color = NexusColors.InkDim
+                    )
+                    OutlinedTextField(
+                        value = charonKey,
+                        onValueChange = { charonKey = it; charonSavedMsg = "" },
+                        label = { Text("Gemini API Key (Charon voice ONLY)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(6.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accent,
+                            unfocusedBorderColor = NexusColors.borderFor(eyeTheme),
+                            focusedTextColor = NexusColors.Ice,
+                            unfocusedTextColor = NexusColors.Ice
+                        )
+                    )
+                    Button(
+                        onClick = {
+                            prefs.setApiKey("gemini", charonKey)
+                            if (prefs.getApiKey("groq").isNotEmpty()) {
+                                prefs.activeProviderId = "groq"
+                                selectedProviderId = "groq"
+                            }
+                            charonSavedMsg = if (charonKey.isNotBlank()) "Saved Gemini key for Charon TTS ONLY." else "Cleared Charon key."
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = NexusColors.BgDeep),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("SAVE CHARON VOICE KEY", fontFamily = OxaniumFont)
+                    }
+                    if (charonSavedMsg.isNotBlank()) Text(charonSavedMsg, fontFamily = AnekFont, fontSize = 12.sp, color = NexusColors.Green)
                     VoiceEngine.entries.forEach { engine ->
                         val selected = engine == voiceEngine
                         Row(
