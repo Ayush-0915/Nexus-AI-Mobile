@@ -28,7 +28,7 @@ class SecurePrefs(context: Context) {
     }
 
     var activeProviderId: String
-        get() = prefs.getString("provider.id", "gemini") ?: "gemini"
+        get() = prefs.getString("provider.id", "groq") ?: "groq"
         set(value) = prefs.edit().putString("provider.id", value).apply()
 
     var eyeTheme: EyeTheme
@@ -37,8 +37,8 @@ class SecurePrefs(context: Context) {
         set(value) = prefs.edit().putString("ui.theme", value.id).apply()
 
     var voiceEngine: VoiceEngine
-        get() = VoiceEngine.entries.firstOrNull { it.id == prefs.getString("voice.engine", "auto") }
-            ?: VoiceEngine.AUTO
+        get() = VoiceEngine.entries.firstOrNull { it.id == prefs.getString("voice.engine", "groq-charon") }
+            ?: VoiceEngine.GROQ_CHARON
         set(value) = prefs.edit().putString("voice.engine", value.id).apply()
 
     var languageMode: LanguageMode

@@ -16,8 +16,8 @@ const CUES = await fetch("cues.json").then((r) => r.json()).catch(() => ({
 }));
 
 const PROVIDERS = [
-  { id: "gemini", name: "Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-flash-latest", note: "Google Gemini free tier. Auto-detects live models if one is deprecated." },
-  { id: "groq", name: "Groq", base: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", note: "Very fast responses with a free tier." },
+  { id: "groq", name: "Groq", base: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", note: "Fast free tier — powers voice recognition (Whisper) & chat responses." },
+  { id: "gemini", name: "Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-flash-latest", note: "Used exclusively for the signature Charon voice (TTS)." },
   { id: "openrouter", name: "OpenRouter", base: "https://openrouter.ai/api/v1", model: "meta-llama/llama-3.3-70b-instruct:free", note: "Models ending in ':free' cost nothing." },
   { id: "openai", name: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini", note: "Pay-as-you-go OpenAI API key." },
   { id: "anthropic", name: "Claude", base: "https://api.anthropic.com/v1", model: "claude-3-5-sonnet-latest", note: "Note: browser CORS may restrict Anthropic directly; works natively on Android APK." },
@@ -70,7 +70,7 @@ let state = {
   amplitude: 0,
   theme: store.get("nexus.theme", "ice"),
   lang: store.get("nexus.lang", "hinglish"),
-  provider: store.get("nexus.provider", "gemini"),
+  provider: store.get("nexus.provider", "groq"),
   replies: store.get("nexus.replies", true),
   sfx: store.get("nexus.sfx", true),
   messages: store.get("nexus.messages", []),
@@ -542,7 +542,119 @@ async function startMicMeter() {
   } catch {}
 }
 
+// --- Groq Whisper STT (works everywhere including embedded tabs!) + Web Speech fallback ---
+let mediaRecorder = null;
+let recChunks = [];
+let recStream = null;
+let recHeardSpeech = false;
+let recLastSpeechAt = 0;
+let recStartedAt = 0;
+let recMime = "audio/webm";
+
+async function transcribeWithGroqWhisper(blob) {
+  const groqKey = getKey("groq").trim();
+  if (!groqKey) throw new Error("Add your Groq API key in Settings → Groq for voice recognition.");
+  const ext = blob.type.includes("ogg") ? "ogg" : blob.type.includes("mp4") ? "mp4" : "webm";
+  const form = new FormData();
+  form.append("file", blob, `speech.${ext}`);
+  form.append("model", "whisper-large-v3-turbo");
+  form.append("response_format", "json");
+  form.append("prompt", "English, Hindi, and Hinglish voice command for Nexus AI assistant.");
+  if (state.lang === "en-IN") form.append("language", "en");
+  else if (state.lang === "hi-IN") form.append("language", "hi");
+
+  const res = await fetchWithTimeout("https://api.groq.com/openai/v1/audio/transcriptions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${groqKey}` },
+    body: form,
+  }, 20000);
+  if (!res.ok) {
+    const raw = await res.text();
+    let msg = `Groq Whisper HTTP ${res.status}`;
+    try { msg = JSON.parse(raw)?.error?.message || msg; } catch {}
+    throw new Error(msg.slice(0, 140));
+  }
+  const data = await res.json();
+  const text = (data.text || "").trim();
+  if (!text) throw new Error("Didn't catch any speech — tap Talk and speak clearly.");
+  return text;
+}
+
+function stopGroqRecorder() {
+  if (mediaRecorder && mediaRecorder.state !== "inactive") {
+    mediaRecorder.stop();
+    return;
+  }
+  if (recStream) {
+    recStream.getTracks().forEach((t) => t.stop());
+    recStream = null;
+  }
+  mediaRecorder = null;
+}
+
+async function startGroqRecorder() {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    throw new Error("Microphone recording unavailable in this browser.");
+  }
+  recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  recMime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+    ? "audio/webm;codecs=opus"
+    : MediaRecorder.isTypeSupported("audio/webm")
+      ? "audio/webm"
+      : MediaRecorder.isTypeSupported("audio/ogg")
+        ? "audio/ogg"
+        : "";
+  recChunks = [];
+  recHeardSpeech = false;
+  recStartedAt = performance.now();
+  recLastSpeechAt = recStartedAt;
+
+  // Wire live waveform analyser straight to the recording stream
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = audioCtx.createMediaStreamSource(recStream);
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 256;
+  src.connect(analyser);
+  micData = new Uint8Array(analyser.frequencyBinCount);
+
+  mediaRecorder = recMime ? new MediaRecorder(recStream, { mimeType: recMime }) : new MediaRecorder(recStream);
+  mediaRecorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) recChunks.push(ev.data); };
+  mediaRecorder.onstop = async () => {
+    const type = recMime || "audio/webm";
+    const blob = new Blob(recChunks, { type });
+    recChunks = [];
+    if (recStream) { recStream.getTracks().forEach((t) => t.stop()); recStream = null; }
+    stopMicMeter();
+    mediaRecorder = null;
+
+    if (blob.size < 1200) {
+      setVoiceState("IDLE", "Idle · Ready", 0);
+      return;
+    }
+    setVoiceState("THINKING", "Groq Whisper transcribing…", 0.25);
+    $("caption").textContent = "Recognizing speech with Groq Whisper…";
+    try {
+      const heard = await transcribeWithGroqWhisper(blob);
+      playCue("heard");
+      await handleSubmit(heard, true);
+    } catch (err) {
+      playCue("warning");
+      $("caption").textContent = err.message;
+      setVoiceState("ERROR", "Whisper error", 0);
+    }
+  };
+
+  mediaRecorder.start(100);
+  playCue("listen");
+  setVoiceState("LISTENING", "GROQ WHISPER · LISTENING", 0.35);
+  $("caption").textContent = "Listening… (tap Talk when done or pause speaking)";
+}
+
 function stopVoice() {
+  if (mediaRecorder && mediaRecorder.state !== "inactive") {
+    try { mediaRecorder.stop(); } catch {}
+    mediaRecorder = null;
+  }
   try { recognition?.stop(); } catch {}
   recognition = null;
   stopMicMeter();
@@ -551,18 +663,34 @@ function stopVoice() {
 
 function toggleTalk() {
   if (state.voiceState === "LISTENING") {
+    if (mediaRecorder && mediaRecorder.state !== "inactive") {
+      mediaRecorder.stop();
+      return;
+    }
     stopVoice();
     setVoiceState("IDLE", "Idle · Ready", 0);
     return;
   }
+
+  stopCharon();
+
+  // Prefer Groq Whisper whenever a Groq API key is saved (fast, Hinglish-accurate, works everywhere!)
+  if (getKey("groq").trim()) {
+    startGroqRecorder().catch((err) => {
+      playCue("warning");
+      $("caption").textContent = `Mic error: ${err.message}`;
+      setVoiceState("ERROR", "Mic blocked", 0);
+    });
+    return;
+  }
+
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
     playCue("warning");
-    $("caption").textContent = "Voice input needs Chrome or Edge (open http://localhost:4173 in Chrome), or use the Android APK.";
-    setVoiceState("ERROR", "Browser voice unavailable", 0);
+    $("caption").textContent = "Add your Groq API key in Settings for voice recognition, or open http://localhost:4173 in Chrome.";
+    setVoiceState("ERROR", "No Groq key / voice unavailable", 0);
     return;
   }
-  stopCharon();
   recognition = new SR();
   recognition.lang = state.lang === "hi-IN" ? "hi-IN" : "en-IN";
   recognition.interimResults = true;
@@ -984,6 +1112,18 @@ function drawOrb(ts) {
       sum += v * v;
     }
     state.amplitude = Math.min(1, Math.sqrt(sum / micData.length) * 4.5);
+    // Auto-stop Groq Whisper recording after ~1.35s of silence once speech was detected
+    if (mediaRecorder && mediaRecorder.state === "recording") {
+      const now = performance.now();
+      if (state.amplitude > 0.14) {
+        recHeardSpeech = true;
+        recLastSpeechAt = now;
+      } else if (recHeardSpeech && now - recLastSpeechAt > 1350 && now - recStartedAt > 900) {
+        mediaRecorder.stop();
+      } else if (now - recStartedAt > 15000) {
+        mediaRecorder.stop();
+      }
+    }
   } else if (state.voiceState === "SPEAKING" && charonAnalyser && charonData) {
     charonAnalyser.getByteTimeDomainData(charonData);
     let sum = 0;

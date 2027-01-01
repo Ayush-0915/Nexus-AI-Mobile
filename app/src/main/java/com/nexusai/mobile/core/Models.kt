@@ -16,7 +16,8 @@ enum class EyeTheme(val id: String, val label: String, val note: String) {
 }
 
 enum class VoiceEngine(val id: String, val label: String) {
-    AUTO("auto", "Gemini Live → Device Fallback"),
+    GROQ_CHARON("groq-charon", "Groq Whisper STT + Gemini Charon Voice"),
+    AUTO("auto", "Groq Whisper → Device STT Fallback"),
     GEMINI_LIVE("gemini-live", "Gemini Live (Charon)"),
     DEVICE("device", "Device Speech (en-IN / hi-IN)")
 }
@@ -38,20 +39,20 @@ data class AiProvider(
     companion object {
         val ALL = listOf(
             AiProvider(
-                id = "gemini",
-                name = "Google Gemini",
-                baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
-                defaultModel = "gemini-flash-latest",
-                keyPage = "https://aistudio.google.com/apikey",
-                note = "Free tier available. Auto-discovers live models if one is deprecated."
-            ),
-            AiProvider(
                 id = "groq",
                 name = "Groq",
                 baseUrl = "https://api.groq.com/openai/v1",
                 defaultModel = "llama-3.3-70b-versatile",
                 keyPage = "https://console.groq.com/keys",
-                note = "Very fast responses with a free tier."
+                note = "Fast free tier — powers voice recognition (Whisper) & chat responses."
+            ),
+            AiProvider(
+                id = "gemini",
+                name = "Google Gemini",
+                baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+                defaultModel = "gemini-flash-latest",
+                keyPage = "https://aistudio.google.com/apikey",
+                note = "Used exclusively for the signature Charon voice (TTS)."
             ),
             AiProvider(
                 id = "openrouter",

@@ -13,6 +13,8 @@ import android.speech.tts.UtteranceProgressListener
 import com.nexusai.mobile.ai.CloudChatClient
 import com.nexusai.mobile.ai.GeminiLiveClient
 import com.nexusai.mobile.ai.GeminiTtsClient
+import com.nexusai.mobile.ai.GroqWhisperClient
+import java.io.ByteArrayOutputStream
 import com.nexusai.mobile.core.ChatStore
 import com.nexusai.mobile.core.LanguageGuard
 import com.nexusai.mobile.core.MessageRole
@@ -48,6 +50,13 @@ class VoiceController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val geminiTts = GeminiTtsClient(prefs)
+    private val groqWhisper = GroqWhisperClient(prefs)
+
+    private val pcmBuffer = ByteArrayOutputStream()
+    @Volatile private var recordingGroq = false
+    @Volatile private var heardSpeechInClip = false
+    @Volatile private var lastSpeechAtMs = 0L
+    @Volatile private var recordStartedAtMs = 0L
 
     private val _ui = MutableStateFlow(
         VoiceUiState(voiceRepliesEnabled = prefs.voiceRepliesEnabled)
@@ -62,9 +71,30 @@ class VoiceController(
     private var liveAssistantBuffer = StringBuilder()
 
     private val audioEngine = AudioEngine(
-        onMicFrame = { pcm -> geminiLive?.sendPcm16k(pcm) },
-        onAmplitude = { level, _ ->
+        onMicFrame = { pcm ->
+            if (recordingGroq) {
+                synchronized(pcmBuffer) {
+                    if (pcmBuffer.size() < 16000 * 2 * 25) { // max 25s clip
+                        pcmBuffer.write(pcm)
+                    }
+                }
+            } else {
+                geminiLive?.sendPcm16k(pcm)
+            }
+        },
+        onAmplitude = { level, fromAssistant ->
             _ui.update { it.copy(amplitude = level) }
+            if (recordingGroq && !fromAssistant) {
+                val now = System.currentTimeMillis()
+                if (level > 0.14f) {
+                    heardSpeechInClip = true
+                    lastSpeechAtMs = now
+                } else if (heardSpeechInClip && now - lastSpeechAtMs > 1350L && now - recordStartedAtMs > 900L) {
+                    mainHandler.post { finishGroqRecording() }
+                } else if (now - recordStartedAtMs > 15_000L) {
+                    mainHandler.post { finishGroqRecording() }
+                }
+            }
         }
     )
 
@@ -145,17 +175,85 @@ class VoiceController(
         stopAll()
         _ui.update { it.copy(errorText = null, liveCaption = "", assistantCaption = "") }
 
-        val canTryLive = prefs.voiceEngine != VoiceEngine.DEVICE &&
-            prefs.getApiKey("gemini").isNotEmpty()
+        val hasGroq = prefs.getApiKey("groq").isNotEmpty()
+        val engine = prefs.voiceEngine
+        when {
+            engine == VoiceEngine.GEMINI_LIVE && prefs.getApiKey("gemini").isNotEmpty() -> startGeminiLive()
+            (engine == VoiceEngine.GROQ_CHARON || engine == VoiceEngine.AUTO) && hasGroq -> startGroqRecording()
+            else -> startDeviceSpeechRecognizer()
+        }
+    }
 
-        if (canTryLive) {
-            startGeminiLive()
-        } else {
+    private fun startGroqRecording() {
+        synchronized(pcmBuffer) { pcmBuffer.reset() }
+        heardSpeechInClip = false
+        recordStartedAtMs = System.currentTimeMillis()
+        lastSpeechAtMs = recordStartedAtMs
+        recordingGroq = true
+
+        val ok = audioEngine.startCapture()
+        if (!ok) {
+            recordingGroq = false
             startDeviceSpeechRecognizer()
+            return
+        }
+        sfx.play(SoundFx.Cue.LISTEN)
+        _ui.update {
+            it.copy(
+                state = VoiceState.LISTENING,
+                activeEngineLabel = "Groq Whisper · Listening",
+                liveCaption = "Listening… (tap Talk when done)"
+            )
+        }
+    }
+
+    private fun finishGroqRecording() {
+        if (!recordingGroq) return
+        recordingGroq = false
+        audioEngine.stopCapture()
+        val pcmBytes = synchronized(pcmBuffer) {
+            val copy = pcmBuffer.toByteArray()
+            pcmBuffer.reset()
+            copy
+        }
+        if (pcmBytes.size < 6400) {
+            _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f, liveCaption = "") }
+            return
+        }
+        _ui.update {
+            it.copy(
+                state = VoiceState.THINKING,
+                activeEngineLabel = "Groq Whisper transcribing…",
+                amplitude = 0.2f
+            )
+        }
+        scope.launch {
+            val result = groqWhisper.transcribePcm16k(pcmBytes)
+            result.onSuccess { heard ->
+                if (!LanguageGuard.isAllowedScript(heard)) {
+                    _ui.update { it.copy(state = VoiceState.IDLE, errorText = "Ignored noisy clip outside English/Hindi.") }
+                    return@onSuccess
+                }
+                sfx.play(SoundFx.Cue.HEARD)
+                submitText(heard, fromVoice = true)
+            }.onFailure { err ->
+                sfx.play(SoundFx.Cue.WARN)
+                _ui.update {
+                    it.copy(
+                        state = VoiceState.ERROR,
+                        amplitude = 0f,
+                        errorText = err.message ?: "Voice recognition failed."
+                    )
+                }
+            }
         }
     }
 
     fun stopListening() {
+        if (recordingGroq) {
+            finishGroqRecording()
+            return
+        }
         audioEngine.stopCapture()
         geminiLive?.close()
         geminiLive = null
@@ -166,6 +264,7 @@ class VoiceController(
     }
 
     fun stopAll() {
+        recordingGroq = false
         audioEngine.release()
         geminiLive?.close()
         geminiLive = null
