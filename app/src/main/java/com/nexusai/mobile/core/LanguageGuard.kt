@@ -78,7 +78,8 @@ object LanguageGuard {
 
     private fun normalize(raw: String): String =
         raw.lowercase()
-            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            // Preserve \p{M} (combining vowel/diacritic marks) so Hindi Devanagari words like "सुनो" and "रुको" stay intact
+            .replace(Regex("[^\\p{L}\\p{M}\\p{N}\\s]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
 
