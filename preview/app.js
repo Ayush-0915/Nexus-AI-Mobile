@@ -168,10 +168,20 @@ function getModel(pid) {
 }
 function hasAnyKey() { return PROVIDERS.some((p) => getKey(p.id).trim().length > 0); }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function pickLiveModel(base, key, providerId) {
-  const res = await fetch(`${base}/models`, {
+  const res = await fetchWithTimeout(`${base}/models`, {
     headers: key ? { Authorization: `Bearer ${key}` } : {},
-  });
+  }, 6000);
   if (!res.ok) return null;
   const json = await res.json();
   const list = Array.isArray(json.data) ? json.data : [];
@@ -213,23 +223,46 @@ async function callAi(prompt) {
 
   const history = state.messages
     .filter((m) => m.role === "user" || m.role === "assistant")
-    .slice(-10)
+    .slice(-8)
     .map((m) => ({ role: m.role, content: m.text }));
 
-  const sendOnce = async (targetModel) => fetch(`${base}/chat/completions`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-    body: JSON.stringify({
+  const sendOnce = async (targetModel, includeEffort = p.id === "gemini") => {
+    setVoiceState("THINKING", `Calling ${targetModel}…`, 0.28);
+    const body = {
       model: targetModel,
       max_tokens: 700,
       messages: [{ role: "system", content: buildSystemPrompt() }, ...history, { role: "user", content: prompt }],
-    }),
-  });
+    };
+    if (includeEffort && p.id === "gemini") body.reasoning_effort = "low";
+    let resp = await fetchWithTimeout(`${base}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+      body: JSON.stringify(body),
+    }, 15000);
+    // Some models reject reasoning_effort; retry cleanly without it
+    if (resp.status === 400 && includeEffort) {
+      delete body.reasoning_effort;
+      resp = await fetchWithTimeout(`${base}/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+        body: JSON.stringify(body),
+      }, 15000);
+    }
+    return resp;
+  };
 
-  let res = await sendOnce(model);
+  let res;
+  const t0 = performance.now();
+  try {
+    res = await sendOnce(model);
+  } catch (err) {
+    if (err.name === "AbortError") throw new Error(`${p.name} timed out after 15s on "${model}". Try again or pick a faster model in Settings.`);
+    throw new Error(`Network error calling ${p.name}: ${err.message}`);
+  }
 
   // Auto-heal deprecated/retired model IDs (HTTP 404) by discovering a live model for this API key
   if (res.status === 404) {
+    setVoiceState("THINKING", "Finding live model…", 0.28);
     const candidates = [];
     const live = await pickLiveModel(base, key, p.id).catch(() => null);
     if (live && live !== model) candidates.push(live);
@@ -239,20 +272,36 @@ async function callAi(prompt) {
       }
     }
     for (const candidate of candidates) {
-      const retry = await sendOnce(candidate);
-      if (retry.ok || retry.status !== 404) {
-        model = candidate;
-        store.set(`nexus.model.${p.id}`, candidate);
-        if ($("modelInput") && state.provider === p.id) $("modelInput").value = candidate;
-        res = retry;
-        break;
-      }
+      try {
+        const retry = await sendOnce(candidate);
+        if (retry.ok || retry.status !== 404) {
+          model = candidate;
+          store.set(`nexus.model.${p.id}`, candidate);
+          if ($("modelInput") && state.provider === p.id) $("modelInput").value = candidate;
+          res = retry;
+          break;
+        }
+      } catch {}
     }
   }
 
-  if (!res.ok) throw new Error(`${p.name} returned HTTP ${res.status}. ${(await res.text()).slice(0, 140)}`);
+  if (!res.ok) {
+    const rawErr = await res.text();
+    let clean = rawErr.slice(0, 140);
+    try {
+      const parsed = JSON.parse(rawErr);
+      const item = Array.isArray(parsed) ? parsed[0] : parsed;
+      if (item?.error?.message) clean = item.error.message.slice(0, 140);
+    } catch {}
+    throw new Error(`${p.name} (${res.status}): ${clean}`);
+  }
+
   const data = await res.json();
-  return data.choices?.[0]?.message?.content?.trim() || "No response text returned.";
+  const text = data.choices?.[0]?.message?.content?.trim();
+  if (!text) throw new Error(`${p.name} returned an empty response (${model}). Try sending again.`);
+  const secs = ((performance.now() - t0) / 1000).toFixed(1);
+  setVoiceState("IDLE", `${model} · ${secs}s`, 0);
+  return text;
 }
 
 function speak(text) {
@@ -313,7 +362,6 @@ async function handleSubmit(raw, fromVoice = false) {
     addMsg("assistant", reply, state.provider);
     playCue("done");
     $("caption").textContent = reply;
-    setVoiceState("IDLE", `${state.provider} · saved`, 0);
     speak(reply);
   } catch (err) {
     playCue("warning");
