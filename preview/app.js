@@ -230,12 +230,23 @@ async function callAi(prompt) {
 
   // Auto-heal deprecated/retired model IDs (HTTP 404) by discovering a live model for this API key
   if (res.status === 404) {
-    const live = await pickLiveModel(base, key, p.id);
-    if (live && live !== model) {
-      model = live;
-      store.set(`nexus.model.${p.id}`, live);
-      if ($("modelInput") && state.provider === p.id) $("modelInput").value = live;
-      res = await sendOnce(live);
+    const candidates = [];
+    const live = await pickLiveModel(base, key, p.id).catch(() => null);
+    if (live && live !== model) candidates.push(live);
+    if (p.id === "gemini") {
+      for (const fallback of ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"]) {
+        if (fallback !== model && !candidates.includes(fallback)) candidates.push(fallback);
+      }
+    }
+    for (const candidate of candidates) {
+      const retry = await sendOnce(candidate);
+      if (retry.ok || retry.status !== 404) {
+        model = candidate;
+        store.set(`nexus.model.${p.id}`, candidate);
+        if ($("modelInput") && state.provider === p.id) $("modelInput").value = candidate;
+        res = retry;
+        break;
+      }
     }
   }
 
@@ -312,9 +323,41 @@ async function handleSubmit(raw, fromVoice = false) {
 }
 
 let recognition = null;
+let micStream = null;
+let audioCtx = null;
+let analyser = null;
+let micData = null;
+
+function stopMicMeter() {
+  if (micStream) {
+    micStream.getTracks().forEach((t) => t.stop());
+    micStream = null;
+  }
+  if (audioCtx) {
+    audioCtx.close().catch(() => {});
+    audioCtx = null;
+  }
+  analyser = null;
+  micData = null;
+}
+
+async function startMicMeter() {
+  if (!navigator.mediaDevices?.getUserMedia) return;
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = audioCtx.createMediaStreamSource(micStream);
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 256;
+    src.connect(analyser);
+    micData = new Uint8Array(analyser.frequencyBinCount);
+  } catch {}
+}
+
 function stopVoice() {
   try { recognition?.stop(); } catch {}
   recognition = null;
+  stopMicMeter();
   window.speechSynthesis?.cancel();
 }
 
@@ -327,35 +370,78 @@ function toggleTalk() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
     playCue("warning");
-    $("caption").textContent = "Voice recognition requires Chrome/Edge. Type below or test on Android APK.";
+    $("caption").textContent = "Voice input needs Chrome or Edge (open http://localhost:4173 in Chrome), or use the Android APK.";
+    setVoiceState("ERROR", "Browser voice unavailable", 0);
     return;
   }
   window.speechSynthesis?.cancel();
   recognition = new SR();
   recognition.lang = state.lang === "hi-IN" ? "hi-IN" : "en-IN";
   recognition.interimResults = true;
+  recognition.continuous = false;
   recognition.maxAlternatives = 1;
+
+  let submitted = false;
+  let lastTranscript = "";
+
   recognition.onstart = () => {
     playCue("listen");
-    setVoiceState("LISTENING", `Web Speech (${recognition.lang})`, 0.62);
+    startMicMeter();
+    setVoiceState("LISTENING", `Listening (${recognition.lang})`, 0.35);
     $("caption").textContent = "Listening in English, Hindi, or Hinglish…";
   };
+
   recognition.onresult = (e) => {
     const transcript = [...e.results].map((r) => r[0].transcript).join("").trim();
-    $("caption").textContent = `"${transcript}"`;
-    if (e.results[e.results.length - 1].isFinal) {
+    if (transcript) {
+      lastTranscript = transcript;
+      $("caption").textContent = `"${transcript}"`;
+    }
+    if (e.results[e.results.length - 1].isFinal && transcript) {
+      submitted = true;
+      stopMicMeter();
       playCue("heard");
-      if (state.voiceState === "PAUSED" && WAKE_PHRASES.some((w) => transcript.toLowerCase().includes(w))) {
-        playCue("wake");
-        setVoiceState("LISTENING", "Resumed", 0.55);
-      } else {
-        handleSubmit(transcript, true);
-      }
+      handleSubmit(transcript, true);
     }
   };
-  recognition.onerror = () => setVoiceState("IDLE", "Idle · Ready", 0);
-  recognition.onend = () => { if (state.voiceState === "LISTENING") setVoiceState("IDLE", "Idle · Ready", 0); };
-  recognition.start();
+
+  recognition.onerror = (ev) => {
+    stopMicMeter();
+    const err = ev.error || "unknown";
+    const hints = {
+      "not-allowed": "Microphone permission blocked — allow mic access in browser settings.",
+      "service-not-allowed": "Voice service blocked in this embedded tab. Open http://localhost:4173 in Chrome/Edge.",
+      "audio-capture": "No working microphone detected.",
+      "network": "Browser speech service unreachable (embedded tab may block it). Try http://localhost:4173 in Chrome.",
+      "no-speech": "Didn't catch anything — tap Talk and speak clearly.",
+    };
+    if (err !== "aborted") {
+      playCue("warning");
+      $("caption").textContent = hints[err] || `Voice error: ${err}`;
+      setVoiceState("ERROR", `Mic: ${err}`, 0);
+    } else {
+      setVoiceState("IDLE", "Idle · Ready", 0);
+    }
+  };
+
+  recognition.onend = () => {
+    stopMicMeter();
+    if (!submitted && lastTranscript) {
+      submitted = true;
+      playCue("heard");
+      handleSubmit(lastTranscript, true);
+      return;
+    }
+    if (state.voiceState === "LISTENING") setVoiceState("IDLE", "Idle · Ready", 0);
+  };
+
+  try {
+    recognition.start();
+  } catch (err) {
+    stopMicMeter();
+    $("caption").textContent = `Could not start mic: ${err.message}`;
+    setVoiceState("ERROR", "Mic start failed", 0);
+  }
 }
 
 const nexusLogoImg = new Image();
@@ -700,6 +786,17 @@ function drawOrb(ts) {
 
   if (state.bootElapsed < CUES.boot.dock) state.bootElapsed = Math.min(CUES.boot.dock, state.bootElapsed + dt);
   if (state.deepElapsed < CUES.deepen.end) state.deepElapsed = Math.min(CUES.deepen.end, state.deepElapsed + dt);
+
+  // Real microphone amplitude reactivity when listening
+  if (state.voiceState === "LISTENING" && analyser && micData) {
+    analyser.getByteTimeDomainData(micData);
+    let sum = 0;
+    for (let i = 0; i < micData.length; i++) {
+      const v = (micData[i] - 128) / 128;
+      sum += v * v;
+    }
+    state.amplitude = Math.min(1, Math.sqrt(sum / micData.length) * 4.5);
+  }
 
   const turnRate = state.voiceState === "THINKING" ? 0.95 : state.voiceState === "SPEAKING" ? 0.48 : state.voiceState === "LISTENING" ? 0.34 : state.voiceState === "PAUSED" ? 0.05 : state.theme === "sharingan" ? 0.28 : 0.16;
   state.turn += dt * turnRate;
