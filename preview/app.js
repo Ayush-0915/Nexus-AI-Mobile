@@ -552,33 +552,58 @@ let recLastSpeechAt = 0;
 let recStartedAt = 0;
 let recMime = "audio/webm";
 
+const WHISPER_HALLUCINATIONS = new Set([
+  "thank you", "thank you for watching", "thanks for watching",
+  "subscribe", "you", "bye", "subtitles by", "amara.org",
+]);
+
+function fixCommonNexusMishears(raw) {
+  return raw
+    .replace(/\b(in excess|hey next us|hey lexus|heynexus|hi next us)\b/gi, "Hey Nexus")
+    .replace(/\bnext us\b/gi, "Nexus")
+    .trim();
+}
+
 async function transcribeWithGroqWhisper(blob) {
   const groqKey = getKey("groq").trim();
   if (!groqKey) throw new Error("Add your Groq API key in Settings → Groq for voice recognition.");
   const ext = blob.type.includes("ogg") ? "ogg" : blob.type.includes("mp4") ? "mp4" : "webm";
-  const form = new FormData();
-  form.append("file", blob, `speech.${ext}`);
-  form.append("model", "whisper-large-v3-turbo");
-  form.append("response_format", "json");
-  form.append("prompt", "English, Hindi, and Hinglish voice command for Nexus AI assistant.");
-  if (state.lang === "en-IN") form.append("language", "en");
-  else if (state.lang === "hi-IN") form.append("language", "hi");
 
-  const res = await fetchWithTimeout("https://api.groq.com/openai/v1/audio/transcriptions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${groqKey}` },
-    body: form,
-  }, 20000);
-  if (!res.ok) {
-    const raw = await res.text();
-    let msg = `Groq Whisper HTTP ${res.status}`;
-    try { msg = JSON.parse(raw)?.error?.message || msg; } catch {}
-    throw new Error(msg.slice(0, 140));
+  const models = ["whisper-large-v3", "whisper-large-v3-turbo"];
+  let lastErr = "Voice recognition failed.";
+
+  for (const model of models) {
+    const form = new FormData();
+    form.append("file", blob, `speech.${ext}`);
+    form.append("model", model);
+    form.append("temperature", "0");
+    form.append("response_format", "json");
+    form.append("prompt", "Nexus AI, Hey Nexus, Suno Nexus, Sharingan, Mangekyō, Deep Focus, kaise ho, kya haal hai, Hindi, Hinglish, English command.");
+    if (state.lang === "en-IN") form.append("language", "en");
+    else if (state.lang === "hi-IN") form.append("language", "hi");
+
+    const res = await fetchWithTimeout("https://api.groq.com/openai/v1/audio/transcriptions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${groqKey}` },
+      body: form,
+    }, 20000);
+    if (!res.ok) {
+      const raw = await res.text();
+      let msg = `Groq Whisper HTTP ${res.status}`;
+      try { msg = JSON.parse(raw)?.error?.message || msg; } catch {}
+      lastErr = msg.slice(0, 140);
+      if (res.status !== 404 && res.status !== 429) break;
+      continue;
+    }
+    const data = await res.json();
+    const cleaned = fixCommonNexusMishears((data.text || "").trim());
+    const norm = cleaned.toLowerCase().replace(/[.!?]+$/g, "").trim();
+    if (!norm || WHISPER_HALLUCINATIONS.has(norm)) {
+      throw new Error("Didn't catch clear speech — tap Talk and speak closer to the mic.");
+    }
+    return cleaned;
   }
-  const data = await res.json();
-  const text = (data.text || "").trim();
-  if (!text) throw new Error("Didn't catch any speech — tap Talk and speak clearly.");
-  return text;
+  throw new Error(lastErr);
 }
 
 function stopGroqRecorder() {
@@ -1198,12 +1223,12 @@ function drawOrb(ts) {
     // Auto-stop Groq Whisper recording after ~1.35s of silence once speech was detected
     if (mediaRecorder && mediaRecorder.state === "recording") {
       const now = performance.now();
-      if (state.amplitude > 0.14) {
+      if (state.amplitude > 0.16) {
         recHeardSpeech = true;
         recLastSpeechAt = now;
-      } else if (recHeardSpeech && now - recLastSpeechAt > 1350 && now - recStartedAt > 900) {
+      } else if (recHeardSpeech && now - recLastSpeechAt > 1600 && now - recStartedAt > 1200) {
         mediaRecorder.stop();
-      } else if (now - recStartedAt > 15000) {
+      } else if (now - recStartedAt > 18000) {
         mediaRecorder.stop();
       }
     }

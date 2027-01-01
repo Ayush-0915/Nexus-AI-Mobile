@@ -86,12 +86,12 @@ class VoiceController(
             _ui.update { it.copy(amplitude = level) }
             if (recordingGroq && !fromAssistant) {
                 val now = System.currentTimeMillis()
-                if (level > 0.14f) {
+                if (level > 0.16f) {
                     heardSpeechInClip = true
                     lastSpeechAtMs = now
-                } else if (heardSpeechInClip && now - lastSpeechAtMs > 1350L && now - recordStartedAtMs > 900L) {
+                } else if (heardSpeechInClip && now - lastSpeechAtMs > 1600L && now - recordStartedAtMs > 1200L) {
                     mainHandler.post { finishGroqRecording() }
-                } else if (now - recordStartedAtMs > 15_000L) {
+                } else if (now - recordStartedAtMs > 18_000L) {
                     mainHandler.post { finishGroqRecording() }
                 }
             }
