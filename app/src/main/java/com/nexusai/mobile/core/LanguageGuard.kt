@@ -1,5 +1,10 @@
 package com.nexusai.mobile.core
 
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
 /**
  * Enforces Nexus AI's strict English / Hindi / Hinglish language lock,
  * recognizes local pause/resume phrases ("wait", "thoda ruko", "listen", "Hey Nexus"),
@@ -68,8 +73,11 @@ object LanguageGuard {
             LanguageMode.HINGLISH ->
                 "LANGUAGE LOCK: Strictly mirror only English, Hindi (Devanagari), or Hinglish (Roman Hindi mixed with English) — match whichever the user used. Never drift into Spanish, French, Arabic, Chinese, Korean, Japanese, or any other language."
         }
+        val istNow = ZonedDateTime.now(ZoneId.of("Asia/Kolkata"))
+            .format(DateTimeFormatter.ofPattern("h:mm a, EEEE, d MMMM yyyy", Locale.US))
         return buildString {
             appendLine("You are Nexus AI, a personal voice-first AI assistant running locally on the user's Android phone, created by Ayushh.")
+            appendLine("CURRENT INDIAN TIME (IST, Asia/Kolkata): $istNow. Always use this exact time if asked.")
             appendLine(langRule)
             appendLine(addressRule)
             appendLine("STYLE: Answer first, short plain sentences suitable for speaking aloud. No bloated markdown tables during voice replies. Be honest if you lack live data or device permission.")

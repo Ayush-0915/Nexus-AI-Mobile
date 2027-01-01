@@ -79,10 +79,8 @@ class GeminiTtsClient(private val prefs: SecurePrefs) {
                     JSONObject().put(
                         "parts",
                         JSONArray().put(
-                            JSONObject().put(
-                                "text",
-                                "Read this aloud clearly and naturally in the same language (English, Hindi, or Hinglish): $text"
-                            )
+                            // Dedicated Gemini TTS models expect the exact plain text transcript only (no meta-instructions)
+                            JSONObject().put("text", text)
                         )
                     )
                 )

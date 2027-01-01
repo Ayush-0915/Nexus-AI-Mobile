@@ -52,12 +52,46 @@ object QuickUtilities {
     )
 
     fun tryAnswer(raw: String): String? {
-        val text = raw.trim().lowercase(Locale.US).removeSuffix("?").trim()
+        val text = raw.trim().lowercase(Locale.US).removeSuffix("?").removeSuffix("।").trim()
         if (text.isEmpty()) return null
 
+        tryIndianTimeOrDate(raw, text)?.let { return it }
         tryWorldClock(text)?.let { return it }
         tryUnitConversion(text)?.let { return it }
         tryMath(text)?.let { return it }
+        return null
+    }
+
+    private fun tryIndianTimeOrDate(original: String, text: String): String? {
+        val hasDevanagari = original.any { it.code in 0x0900..0x097F }
+        val istZone = ZoneId.of("Asia/Kolkata")
+        val now = ZonedDateTime.now(istZone)
+
+        val timeRegex = Regex(
+            "\\b(what(?:'s| is)?\\s*(?:the\\s*)?(?:current\\s*)?time|time\\s*(?:now|please|right now|kya|batao|bataye|hua|hai)|kya\\s*time|abhi\\s*time|kitne\\s*baje|samay\\s*(?:batao|kya|hua)|current\\s*time|indian\\s*time|ist\\s*time)\\b"
+        )
+        val hindiTime = original.contains("समय") || original.contains("टाइम") || original.contains("कितने बजे") || original.contains("बजे हैं")
+        val onlyTime = text == "time" || text == "samay" || timeRegex.containsMatchIn(text) || hindiTime
+        // Avoid hijacking "time in tokyo"
+        if (onlyTime && !text.contains("time in ")) {
+            val timeFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+            val t = now.format(timeFmt)
+            return if (hasDevanagari) {
+                "अभी $t IST हो रहे हैं।"
+            } else {
+                "It is $t IST right now."
+            }
+        }
+
+        val dateRegex = Regex(
+            "\\b(what(?:'s| is)?\\s*(?:today(?:'s)?|the)\\s*date|date\\s*today|today(?:'s)?\\s*date|what\\s*day\\s*is\\s*it|aaj\\s*ki\\s*(?:date|tarikh)|aaj\\s*kaun\\s*sa\\s*din)\\b"
+        )
+        val hindiDate = original.contains("तारीख") || original.contains("कौन सा दिन") || original.contains("आज की डेट")
+        if (dateRegex.containsMatchIn(text) || hindiDate) {
+            val dateFmt = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.US)
+            val d = now.format(dateFmt)
+            return if (hasDevanagari) "आज $d (IST) है।" else "Today is $d (IST)."
+        }
         return null
     }
 

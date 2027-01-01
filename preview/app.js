@@ -125,9 +125,35 @@ function fmtNum(v) {
   return v.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
 }
 
+function formatIstNow() {
+  const now = new Date();
+  const time = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit", hour12: true }).format(now).toUpperCase();
+  const date = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(now);
+  return { time, date };
+}
+
 function tryQuickUtility(raw) {
-  const text = raw.trim().toLowerCase().replace(/\?$/, "").trim();
+  const text = raw.trim().toLowerCase().replace(/[?।]+$/g, "").trim();
   if (!text) return null;
+  const hasDevanagari = /[\u0900-\u097F]/.test(raw);
+
+  // Instant exact Indian Standard Time (IST / Asia/Kolkata) for English, Hindi & Hinglish
+  const isTimeAsk =
+    text === "time" || text === "samay" ||
+    /\b(what(?:'s| is)?\s*(?:the\s*)?(?:current\s*)?time|time\s*(?:now|please|right now|kya|batao|bataye|hua|hai)|kya\s*time|abhi\s*time|kitne\s*baje|samay\s*(?:batao|kya|hua)|current\s*time|indian\s*time|ist\s*time)\b/.test(text) ||
+    /समय|टाइम|कितने बजे|बजे हैं/.test(raw);
+  if (isTimeAsk && !text.includes("time in ")) {
+    const { time } = formatIstNow();
+    return hasDevanagari ? `अभी ${time} IST हो रहे हैं।` : `It is ${time} IST right now.`;
+  }
+
+  const isDateAsk =
+    /\b(what(?:'s| is)?\s*(?:today(?:'s)?|the)\s*date|date\s*today|today(?:'s)?\s*date|what\s*day\s*is\s*it|aaj\s*ki\s*(?:date|tarikh)|aaj\s*kaun\s*sa\s*din)\b/.test(text) ||
+    /तारीख|कौन सा दिन|आज की डेट/.test(raw);
+  if (isDateAsk) {
+    const { date } = formatIstNow();
+    return hasDevanagari ? `आज ${date} (IST) है।` : `Today is ${date} (IST).`;
+  }
 
   const tm = text.match(/^(?:what(?:'s| is) the )?(?:current )?time in ([a-z ]+)$/);
   if (tm && CITIES[tm[1].trim()]) {
@@ -211,7 +237,8 @@ function buildSystemPrompt() {
     : state.lang === "hi-IN"
       ? "Always reply strictly in natural Hindi (Devanagari script)."
       : "Strictly mirror only English, Hindi (Devanagari), or Hinglish (Roman Hindi + English). Never switch to unrelated languages.";
-  return `You are Nexus AI, a voice-first Android assistant created by Ayushh. ${langRule} Answer first in short spoken-friendly sentences.`;
+  const { time, date } = formatIstNow();
+  return `You are Nexus AI, a voice-first Android assistant created by Ayushh. CURRENT INDIAN TIME (IST, Asia/Kolkata): ${time}, ${date}. Always use this exact time if asked. ${langRule} Answer first in short spoken-friendly sentences.`;
 }
 
 async function callAi(prompt) {
@@ -346,7 +373,8 @@ async function requestCharonPcm(model, apiKey, text) {
         "x-goog-api-key": apiKey,
       },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: `Read this aloud clearly and naturally in the same language (English, Hindi, or Hinglish): ${text}` }] }],
+        // Dedicated Gemini TTS models expect the exact plain text transcript only (no meta-instructions!)
+        contents: [{ parts: [{ text }] }],
         generationConfig: {
           responseModalities: ["AUDIO"],
           speechConfig: {
