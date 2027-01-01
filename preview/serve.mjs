@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT || 4173);
-const host = process.env.HOST || "0.0.0.0";
+const host = process.env.HOST || undefined; // undefined => dual-stack (IPv4 + IPv6 ::1 + LAN)
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -62,5 +62,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(port, host, () => {
-  console.log(`Nexus AI Mobile Preview running at http://localhost:${port}`);
+  console.log(`Nexus AI Mobile Preview running at http://localhost:${port} (IPv4 + IPv6)`);
 });
