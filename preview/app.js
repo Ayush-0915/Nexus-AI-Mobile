@@ -863,6 +863,40 @@ function drawGoldLattice(targetCtx, cx, cy, ir, lit = 1) {
   targetCtx.beginPath(); targetCtx.arc(cx, cy, R, 0, Math.PI * 2); targetCtx.stroke();
 }
 
+// Exact 3 classic curved black comma tomoe marks matching Windows screenshot (win_sharingan_eye.png)
+function drawExactThreeTomoe(targetCtx, cx, cy, ir, alpha = 1) {
+  const R = 0.575 * ir;
+  const z = 0.128 * ir;
+  const steps = 18;
+  targetCtx.save();
+  targetCtx.globalAlpha = alpha;
+  targetCtx.fillStyle = "#060102";
+  for (let k = 0; k < 3; k++) {
+    const base = (k * Math.PI * 2) / 3 + 0.15;
+    const outer = [], inner = [];
+    for (let i = 0; i <= steps; i++) {
+      const s = i / steps;
+      const a1 = s * 0.78;
+      const rc = R + z * 1.25 * s * (1.7 - s);
+      const halfW = z * Math.pow(Math.max(0, 1 - s), 0.75) * 0.92;
+      const ang = base + a1;
+      outer.push([cx + Math.sin(ang) * (rc + halfW), cy - Math.cos(ang) * (rc + halfW)]);
+      inner.push([cx + Math.sin(ang) * (rc - halfW), cy - Math.cos(ang) * (rc - halfW)]);
+    }
+    targetCtx.beginPath();
+    targetCtx.moveTo(outer[0][0], outer[0][1]);
+    for (let i = 1; i < outer.length; i++) targetCtx.lineTo(outer[i][0], outer[i][1]);
+    for (let i = inner.length - 1; i >= 0; i--) targetCtx.lineTo(inner[i][0], inner[i][1]);
+    targetCtx.closePath();
+    targetCtx.fill();
+
+    targetCtx.beginPath();
+    targetCtx.arc(cx + Math.sin(base) * R, cy - Math.cos(base) * R, z * 0.96, 0, Math.PI * 2);
+    targetCtx.fill();
+  }
+  targetCtx.restore();
+}
+
 function drawAnimatedLogo(targetCanvas, angleRad) {
   if (!targetCanvas) return;
   const c = targetCanvas.getContext("2d");
@@ -871,27 +905,74 @@ function drawAnimatedLogo(targetCanvas, angleRad) {
 
   c.save();
   c.translate(cx, cy);
-  c.rotate(angleRad);
   if (state.theme === "ice") {
-    if (nexusLogoImg.complete && nexusLogoImg.naturalWidth > 0) {
-      c.drawImage(nexusLogoImg, -r, -r, r * 2, r * 2);
-    }
-  } else {
-    const grad = c.createRadialGradient(0, 0, r * 0.1, 0, 0, r);
-    if (state.theme === "sharingan") {
-      grad.addColorStop(0, "#760409");
-      grad.addColorStop(0.65, "#f2120f");
-      grad.addColorStop(1, "#420408");
-    } else {
-      grad.addColorStop(0, "#1a1002");
-      grad.addColorStop(0.6, "#ffa326");
-      grad.addColorStop(1, "#3a2104");
-    }
-    c.fillStyle = grad;
+    // Exact Windows blue eye (win_cockpit_eye.png)
+    const g = c.createRadialGradient(0, 0, r * 0.08, 0, 0, r);
+    g.addColorStop(0, "#010814");
+    g.addColorStop(0.55, "#0c5bff");
+    g.addColorStop(1, "#02163d");
+    c.fillStyle = g;
     c.beginPath(); c.arc(0, 0, r, 0, Math.PI * 2); c.fill();
-    if (state.theme === "sharingan") drawExactMangekyoWheel(c, 0, 0, r * 0.94, 1);
-    else drawGoldLattice(c, 0, 0, r * 0.92, 1);
-    c.strokeStyle = state.theme === "sharingan" ? "#ff3b3f" : "#f5b85c";
+    c.save();
+    c.rotate(angleRad * 0.4);
+    for (let i = 0; i < 32; i++) {
+      const a = (i * Math.PI * 2) / 32;
+      c.strokeStyle = i % 3 === 0 ? "rgba(122,210,255,0.82)" : "rgba(40,145,255,0.34)";
+      c.lineWidth = Math.max(1, r * (i % 3 === 0 ? 0.035 : 0.018));
+      c.beginPath();
+      c.moveTo(Math.cos(a) * r * 0.30, Math.sin(a) * r * 0.30);
+      c.lineTo(Math.cos(a) * r * 0.90, Math.sin(a) * r * 0.90);
+      c.stroke();
+    }
+    c.restore();
+    c.fillStyle = "#010612";
+    c.beginPath(); c.arc(0, 0, r * 0.32, 0, Math.PI * 2); c.fill();
+    c.fillStyle = "#9de6ff";
+    c.beginPath(); c.arc(0, 0, r * 0.085, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = "#80dbed";
+    c.lineWidth = Math.max(2, w * 0.03);
+    c.beginPath(); c.arc(0, 0, r * 0.96, 0, Math.PI * 2); c.stroke();
+    c.save();
+    c.translate(-r * 0.28, -r * 0.34);
+    c.rotate(-0.52);
+    c.fillStyle = "rgba(255,255,255,0.92)";
+    c.beginPath(); c.ellipse(0, 0, r * 0.19, r * 0.09, 0, 0, Math.PI * 2); c.fill();
+    c.restore();
+  } else if (state.theme === "sharingan") {
+    // Exact Windows Sharingan eye (win_sharingan_eye.png)
+    const g = c.createRadialGradient(0, 0, r * 0.1, 0, 0, r);
+    g.addColorStop(0, "#ff241a");
+    g.addColorStop(0.68, "#de080d");
+    g.addColorStop(1, "#5a040a");
+    c.fillStyle = g;
+    c.beginPath(); c.arc(0, 0, r, 0, Math.PI * 2); c.fill();
+    c.save();
+    c.rotate(angleRad);
+    drawExactThreeTomoe(c, 0, 0, r * 0.95, 1);
+    c.restore();
+    c.fillStyle = "#050102";
+    c.beginPath(); c.arc(0, 0, r * 0.23, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = "#ff4640";
+    c.lineWidth = Math.max(2, w * 0.03);
+    c.beginPath(); c.arc(0, 0, r * 0.96, 0, Math.PI * 2); c.stroke();
+    c.save();
+    c.translate(-r * 0.28, -r * 0.34);
+    c.rotate(-0.52);
+    c.fillStyle = "rgba(255,255,255,0.92)";
+    c.beginPath(); c.ellipse(0, 0, r * 0.19, r * 0.09, 0, 0, Math.PI * 2); c.fill();
+    c.restore();
+  } else {
+    const g = c.createRadialGradient(0, 0, r * 0.1, 0, 0, r);
+    g.addColorStop(0, "#1a1002");
+    g.addColorStop(0.6, "#ffa326");
+    g.addColorStop(1, "#3a2104");
+    c.fillStyle = g;
+    c.beginPath(); c.arc(0, 0, r, 0, Math.PI * 2); c.fill();
+    c.save();
+    c.rotate(angleRad);
+    drawGoldLattice(c, 0, 0, r * 0.92, 1);
+    c.restore();
+    c.strokeStyle = "#f5b85c";
     c.lineWidth = Math.max(2, w * 0.03);
     c.beginPath(); c.arc(0, 0, r * 0.96, 0, Math.PI * 2); c.stroke();
   }
@@ -1283,91 +1364,86 @@ function drawOrb(ts) {
     const ir = r * 0.59 * (0.82 + 0.18 * lens) * pulse;
     const ig = ctx.createRadialGradient(cx, cy, ir * 0.12, cx, cy, ir);
     if (state.theme === "sharingan") {
-      ig.addColorStop(0, "#760409");
-      ig.addColorStop(0.55, "#f2120f");
-      ig.addColorStop(1, "#4f050b");
+      ig.addColorStop(0, "#ff241a");
+      ig.addColorStop(0.55, "#ea0c0e");
+      ig.addColorStop(0.84, "#8a040a");
+      ig.addColorStop(1, "#3e0308");
     } else if (state.theme === "focus") {
       ig.addColorStop(0, "#1a1002");
       ig.addColorStop(0.58, "#ffa326");
       ig.addColorStop(1, "#3a2104");
     } else {
-      ig.addColorStop(0, "#010a16");
-      ig.addColorStop(0.62, "#2494ff");
-      ig.addColorStop(1, "#07284e");
+      ig.addColorStop(0, "#000712");
+      ig.addColorStop(0.45, "#0b46c8");
+      ig.addColorStop(0.78, "#0a2a78");
+      ig.addColorStop(1, "#020c22");
     }
     ctx.fillStyle = ig;
     ctx.globalAlpha = Math.max(0.25, lit);
     ctx.beginPath(); ctx.arc(cx, cy, ir, 0, Math.PI * 2); ctx.fill();
     ctx.globalAlpha = 1;
 
-    if (state.theme === "sharingan") {
-      ctx.strokeStyle = "rgba(74, 4, 10, 0.55)";
-      ctx.lineWidth = ir * 0.20;
-      ctx.beginPath(); ctx.arc(cx, cy, ir * 0.88, 0, Math.PI * 2); ctx.stroke();
-    }
-
-    // Radial fibres
+    // Dense radial fibres matching win_cockpit_eye.png & win_sharingan_eye.png
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.rotate(state.turn * 0.25);
-    for (let i = 0; i < 48; i++) {
-      const a = (i * Math.PI * 2) / 48;
-      ctx.strokeStyle = pale;
-      ctx.globalAlpha = (i % 3 === 0 ? 0.45 : 0.18) * lit;
-      ctx.lineWidth = i % 3 === 0 ? 2 : 1;
+    ctx.rotate(state.turn * (state.theme === "sharingan" ? 0.30 : 0.20));
+    const fibCount = state.theme === "ice" ? 72 : 56;
+    for (let i = 0; i < fibCount; i++) {
+      const a = (i * Math.PI * 2) / fibCount;
+      const inF = state.theme === "ice" ? 0.28 : 0.24;
+      const outF = i % 3 === 0 ? 0.94 : i % 2 === 0 ? 0.84 : 0.72;
+      ctx.strokeStyle = state.theme === "ice" ? (i % 4 === 0 ? "#8be2ff" : "#1c85ff") : state.theme === "sharingan" ? "#5a0206" : pale;
+      ctx.globalAlpha = (i % 3 === 0 ? 0.58 : 0.22) * lit;
+      ctx.lineWidth = i % 4 === 0 ? 2.2 : 1.2;
       ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * ir * 0.34, Math.sin(a) * ir * 0.34);
-      ctx.lineTo(Math.cos(a) * ir * (i % 3 === 0 ? 0.94 : 0.86), Math.sin(a) * ir * (i % 3 === 0 ? 0.94 : 0.86));
+      ctx.moveTo(Math.cos(a) * ir * inF, Math.sin(a) * ir * inF);
+      ctx.lineTo(Math.cos(a) * ir * outF, Math.sin(a) * ir * outF);
       ctx.stroke();
     }
     ctx.restore();
 
     ctx.strokeStyle = accent;
-    ctx.lineWidth = 3.2;
+    ctx.lineWidth = 3.0;
     ctx.beginPath(); ctx.arc(cx, cy, ir, 0, Math.PI * 2); ctx.stroke();
 
-    // Center pattern
+    // Center emblem matching EXACT Windows screenshots
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.rotate(state.turn * (state.voiceState === "THINKING" ? -1.1 : state.theme === "sharingan" ? 0.65 : 0.38));
+    ctx.rotate(state.turn * (state.voiceState === "THINKING" ? -1.1 : state.theme === "sharingan" ? 0.60 : 0));
     if (state.theme === "focus") {
       drawGoldLattice(ctx, 0, 0, ir, lit);
     } else if (state.theme === "sharingan") {
-      drawExactMangekyoWheel(ctx, 0, 0, ir, melt);
+      drawExactThreeTomoe(ctx, 0, 0, ir, lit);
     } else {
-      [[20, 135], [200, 315]].forEach(([a, b], i) => {
-        ctx.strokeStyle = i === 0 ? pale : accent;
-        ctx.lineWidth = 3.8;
-        ctx.lineCap = "round";
-        ctx.beginPath();
-        ctx.arc(0, 0, ir * 0.72, (a * Math.PI) / 180, (b * Math.PI) / 180);
-        ctx.stroke();
-      });
+      ctx.strokeStyle = "rgba(66, 196, 255, 0.35)";
+      ctx.lineWidth = ir * 0.08;
+      ctx.beginPath(); ctx.arc(0, 0, ir * 0.42, 0, Math.PI * 2); ctx.stroke();
     }
     ctx.restore();
 
-    // Pupil core (Sharingans use the exact raised red center gem inside drawExactMangekyoWheel)
-    if (state.theme !== "sharingan") {
-      const pr = ir * (state.voiceState === "LISTENING" ? 0.26 : state.voiceState === "THINKING" ? 0.19 : state.voiceState === "PAUSED" ? 0.14 : 0.22);
-      ctx.fillStyle = "#05070b";
-      ctx.beginPath(); ctx.arc(cx, cy, pr, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = accent; ctx.lineWidth = 2.4;
+    // Pupil core matching exact Windows eyes
+    const pr = ir * (state.theme === "sharingan" ? 0.225 : state.theme === "focus" ? 0.17 : 0.27);
+    ctx.fillStyle = "#030204";
+    ctx.beginPath(); ctx.arc(cx, cy, pr, 0, Math.PI * 2); ctx.fill();
+    if (state.theme === "ice") {
+      ctx.strokeStyle = "rgba(70, 203, 255, 0.65)";
+      ctx.lineWidth = 1.8;
       ctx.beginPath(); ctx.arc(cx, cy, pr, 0, Math.PI * 2); ctx.stroke();
-
-      const pg = ctx.createRadialGradient(cx, cy, 1, cx, cy, pr * 0.72);
-      pg.addColorStop(0, pale);
-      pg.addColorStop(0.55, core);
+      const pg = ctx.createRadialGradient(cx, cy, 1, cx, cy, ir * 0.11);
+      pg.addColorStop(0, "#e6faff");
+      pg.addColorStop(0.55, "#3cc8ff");
       pg.addColorStop(1, "transparent");
       ctx.fillStyle = pg;
-      ctx.beginPath(); ctx.arc(cx, cy, pr * 0.72, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx, cy, ir * 0.11, 0, Math.PI * 2); ctx.fill();
     }
 
-    // Glass dome specular highlight (matching Fx.hlsl Lw)
-    const sg = ctx.createRadialGradient(cx - ir * 0.34, cy - ir * 0.38, 2, cx - ir * 0.34, cy - ir * 0.38, ir * 0.34);
-    sg.addColorStop(0, "rgba(255,255,255,0.45)");
-    sg.addColorStop(1, "transparent");
-    ctx.fillStyle = sg;
-    ctx.beginPath(); ctx.ellipse(cx - ir * 0.32, cy - ir * 0.38, ir * 0.28, ir * 0.18, -0.45, 0, Math.PI * 2); ctx.fill();
+    // Crisp angled white dome specular pill highlight (exact win_cockpit_eye.png & win_sharingan_eye.png!)
+    ctx.save();
+    ctx.translate(cx - ir * 0.30, cy - ir * 0.42);
+    ctx.rotate(-0.52);
+    ctx.fillStyle = "rgba(255,255,255,0.92)";
+    ctx.beginPath(); ctx.ellipse(0, 0, ir * 0.19, ir * 0.08, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
   }
 
   // 8. Peak shockwave ring + horizontal lens flare streak

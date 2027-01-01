@@ -102,8 +102,8 @@ fun NexusHeaderLogo(
             tween(
                 durationMillis = when {
                     isActive -> 3200
-                    eyeTheme == EyeTheme.SHARINGAN -> 9000
-                    else -> 16000
+                    eyeTheme == EyeTheme.SHARINGAN -> 8000
+                    else -> 14000
                 },
                 easing = LinearEasing
             )
@@ -116,42 +116,73 @@ fun NexusHeaderLogo(
             .size(size)
             .clip(CircleShape)
     ) {
-        if (eyeTheme == EyeTheme.ICE_BLUE) {
-            Image(
-                painter = painterResource(R.drawable.nexus_logo),
-                contentDescription = "Nexus AI logo",
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { rotationZ = spin }
-            )
-        } else {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val c = Offset(this.size.width / 2f, this.size.height / 2f)
-                val r = this.size.minDimension / 2f * 0.94f
-                val isCrimson = eyeTheme == EyeTheme.SHARINGAN
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = if (isCrimson) listOf(Color(0xFF0A0102), Color(0xFFFF2126), Color(0xFF420408))
-                        else listOf(Color(0xFF1A1002), Color(0xFFFFA326), Color(0xFF3A2104)),
-                        center = c,
-                        radius = r
-                    ),
-                    radius = r,
-                    center = c
-                )
-                rotate(spin, pivot = c) {
-                    if (isCrimson) {
-                        drawExactMangekyoWheel(c, r * 0.92f, 1f)
-                    } else {
-                        drawGoldLattice(c, r * 0.92f, 1f)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val c = Offset(this.size.width / 2f, this.size.height / 2f)
+            val r = this.size.minDimension / 2f * 0.94f
+            when (eyeTheme) {
+                EyeTheme.ICE_BLUE -> {
+                    // Exact Windows blue eye (win_cockpit_eye.png)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFF010814), Color(0xFF0C5BFF), Color(0xFF02163D)),
+                            center = c,
+                            radius = r
+                        ),
+                        radius = r,
+                        center = c
+                    )
+                    rotate(spin * 0.5f, pivot = c) {
+                        for (i in 0 until 32) {
+                            val a = i * (2f * PI.toFloat() / 32f)
+                            drawLine(
+                                color = Color(0xFF7AD2FF).copy(alpha = if (i % 3 == 0) 0.8f else 0.3f),
+                                start = Offset(c.x + cos(a) * r * 0.30f, c.y + sin(a) * r * 0.30f),
+                                end = Offset(c.x + cos(a) * r * 0.90f, c.y + sin(a) * r * 0.90f),
+                                strokeWidth = if (i % 3 == 0) 1.6f else 0.9f
+                            )
+                        }
+                    }
+                    drawCircle(Color(0xFF010612), r * 0.32f, c)
+                    drawCircle(Color(0xFF9DE6FF), r * 0.08f, c)
+                    drawCircle(NexusColors.Volt, r, c, style = Stroke(1.6.dp.toPx()))
+                    // Crisp white dome glint
+                    rotate(-30f, pivot = Offset(c.x - r * 0.28f, c.y - r * 0.32f)) {
+                        drawOval(Color.White.copy(0.9f), Offset(c.x - r * 0.44f, c.y - r * 0.40f), Size(r * 0.32f, r * 0.16f))
                     }
                 }
-                drawCircle(
-                    color = if (isCrimson) NexusColors.Crimson else NexusColors.Amber,
-                    radius = r,
-                    center = c,
-                    style = Stroke(width = 1.6.dp.toPx())
-                )
+                EyeTheme.SHARINGAN -> {
+                    // Exact Windows Sharingan eye (win_sharingan_eye.png): crimson iris, 3 pure-black curved tomoe, pure black pupil
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFFFF241A), Color(0xFFDE080D), Color(0xFF5A040A)),
+                            center = c,
+                            radius = r
+                        ),
+                        radius = r,
+                        center = c
+                    )
+                    rotate(spin, pivot = c) {
+                        drawExactThreeTomoe(c, r * 0.94f, 1f)
+                    }
+                    drawCircle(Color(0xFF050102), r * 0.23f, c)
+                    drawCircle(Color(0xFFFF4640), r, c, style = Stroke(1.6.dp.toPx()))
+                    rotate(-30f, pivot = Offset(c.x - r * 0.28f, c.y - r * 0.32f)) {
+                        drawOval(Color.White.copy(0.92f), Offset(c.x - r * 0.44f, c.y - r * 0.40f), Size(r * 0.32f, r * 0.16f))
+                    }
+                }
+                EyeTheme.DEEP_FOCUS -> {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFF1A1002), Color(0xFFFFA326), Color(0xFF3A2104)),
+                            center = c,
+                            radius = r
+                        ),
+                        radius = r,
+                        center = c
+                    )
+                    rotate(spin, pivot = c) { drawGoldLattice(c, r * 0.92f, 1f) }
+                    drawCircle(NexusColors.Amber, r, c, style = Stroke(1.6.dp.toPx()))
+                }
             }
         }
     }
@@ -550,6 +581,43 @@ private fun DrawScope.drawExactMangekyoWheel(c: Offset, irisR: Float, melt: Floa
     )
 }
 
+/**
+ * Exact 3 classic curved black comma tomoe marks from `src/NexusAI.Spatial/Fx.hlsl` (`marks()`):
+ * Head circle at radius `R = 0.575`, radius `z = 0.128`, sweeping tapered curved tail along
+ * `a1 = s * 0.74`, `rc = R + z * 1.35 * s * (1.7 - s)`, half-width `z * (1 - s)^0.72`.
+ */
+private fun DrawScope.drawExactThreeTomoe(c: Offset, irisR: Float, alpha: Float) {
+    val R = 0.575f * irisR
+    val z = 0.128f * irisR
+    val steps = 18
+    for (k in 0 until 3) {
+        val base = k * (2f * PI.toFloat() / 3f) + 0.15f
+        val outerPts = ArrayList<Offset>(steps + 1)
+        val innerPts = ArrayList<Offset>(steps + 1)
+        for (i in 0..steps) {
+            val s = i.toFloat() / steps
+            val a1 = s * 0.78f
+            val rc = R + z * 1.25f * s * (1.7f - s)
+            val halfW = z * (1f - s).coerceAtLeast(0f).pow(0.75f) * 0.92f
+            val ang = base + a1
+            outerPts.add(Offset(c.x + sin(ang) * (rc + halfW), c.y - cos(ang) * (rc + halfW)))
+            innerPts.add(Offset(c.x + sin(ang) * (rc - halfW), c.y - cos(ang) * (rc - halfW)))
+        }
+        val tail = Path().apply {
+            moveTo(outerPts[0].x, outerPts[0].y)
+            for (i in 1 until outerPts.size) lineTo(outerPts[i].x, outerPts[i].y)
+            for (i in innerPts.size - 1 downTo 0) lineTo(innerPts[i].x, innerPts[i].y)
+            close()
+        }
+        drawPath(tail, color = Color(0xFF060102).copy(alpha = alpha))
+        drawCircle(
+            color = Color(0xFF060102).copy(alpha = alpha),
+            radius = z * 0.96f,
+            center = Offset(c.x + sin(base) * R, c.y - cos(base) * R)
+        )
+    }
+}
+
 private fun DrawScope.drawIrisBall(
     c: Offset,
     irisR: Float,
@@ -566,9 +634,9 @@ private fun DrawScope.drawIrisBall(
     drawCircle(
         brush = Brush.radialGradient(
             colors = when (eyeTheme) {
-                EyeTheme.SHARINGAN -> listOf(Color(0xFF760409), Color(0xFFF2120F), Color(0xFF4F050B))
+                EyeTheme.SHARINGAN -> listOf(Color(0xFFFF241A), Color(0xFFEA0C0E), Color(0xFF8A040A), Color(0xFF3E0308))
                 EyeTheme.DEEP_FOCUS -> listOf(Color(0xFF1A1002), tone.copy(alpha = 0.88f * lit), Color(0xFF3A2104))
-                EyeTheme.ICE_BLUE -> listOf(Color(0xFF010A16), tone.copy(alpha = 0.75f * lit), Color(0xFF07284E))
+                EyeTheme.ICE_BLUE -> listOf(Color(0xFF000712), Color(0xFF0B46C8), Color(0xFF0A2A78), Color(0xFF020C22))
             },
             center = c,
             radius = irisR
@@ -577,72 +645,77 @@ private fun DrawScope.drawIrisBall(
         center = c
     )
 
-    // Outer darker crimson ring matching Fx.hlsl band at r = 0.775
-    if (eyeTheme == EyeTheme.SHARINGAN) {
-        drawCircle(Color(0xFF4A040A).copy(alpha = 0.55f), irisR * 0.88f, c, style = Stroke(irisR * 0.20f))
-    }
-
-    rotate(turn * 14f, pivot = c) {
-        val fibreCount = 48
+    // Dense radial fibres matching win_cockpit_eye.png & win_sharingan_eye.png
+    rotate(turn * (if (eyeTheme == EyeTheme.SHARINGAN) 18f else 12f), pivot = c) {
+        val fibreCount = if (eyeTheme == EyeTheme.ICE_BLUE) 72 else 56
         for (i in 0 until fibreCount) {
             val a = i * (360f / fibreCount) * (PI.toFloat() / 180f)
-            val inner = irisR * 0.34f
-            val outer = irisR * (0.86f + if (i % 3 == 0) 0.08f else 0f)
+            val inner = irisR * (if (eyeTheme == EyeTheme.ICE_BLUE) 0.28f else 0.24f)
+            val outer = irisR * (if (i % 3 == 0) 0.94f else if (i % 2 == 0) 0.84f else 0.72f)
+            val fibreColor = when (eyeTheme) {
+                EyeTheme.ICE_BLUE -> if (i % 4 == 0) Color(0xFF8BE2FF) else Color(0xFF1C85FF)
+                EyeTheme.SHARINGAN -> Color(0xFF5A0206)
+                EyeTheme.DEEP_FOCUS -> pale
+            }
             drawLine(
-                color = pale.copy(alpha = (if (i % 3 == 0) 0.42f else 0.16f) * lit),
+                color = fibreColor.copy(alpha = (if (i % 3 == 0) 0.58f else 0.22f) * lit),
                 start = Offset(c.x + cos(a) * inner, c.y + sin(a) * inner),
                 end = Offset(c.x + cos(a) * outer, c.y + sin(a) * outer),
-                strokeWidth = if (i % 3 == 0) 1.5f else 1f
+                strokeWidth = if (i % 4 == 0) 1.7f else 1f
             )
         }
     }
 
-    drawCircle(accent.copy(alpha = 0.92f * lit), irisR, c, style = Stroke(2.6f))
+    drawCircle(accent.copy(alpha = 0.92f * lit), irisR, c, style = Stroke(2.4f))
 
-    // Center emblem
-    rotate(turn * (if (state == VoiceState.THINKING) -62f else if (eyeTheme == EyeTheme.SHARINGAN) 34f else 22f), pivot = c) {
+    // Center emblem matching EXACT Windows screenshots
+    rotate(turn * (if (state == VoiceState.THINKING) -62f else if (eyeTheme == EyeTheme.SHARINGAN) 34f else 0f), pivot = c) {
         when (eyeTheme) {
             EyeTheme.DEEP_FOCUS -> drawGoldLattice(c, irisR, lit)
-            EyeTheme.SHARINGAN -> drawExactMangekyoWheel(c, irisR, melt)
+            EyeTheme.SHARINGAN -> drawExactThreeTomoe(c, irisR, lit)
             EyeTheme.ICE_BLUE -> {
-                val innerR = irisR * 0.72f
-                val tl = Offset(c.x - innerR, c.y - innerR)
-                val sz = Size(innerR * 2f, innerR * 2f)
-                drawArc(pale.copy(alpha = 0.85f * lit), 20f, 115f, false, tl, sz, style = Stroke(2.6f, cap = StrokeCap.Round))
-                drawArc(accent.copy(alpha = 0.90f * lit), 200f, 115f, false, tl, sz, style = Stroke(2.6f, cap = StrokeCap.Round))
+                // Soft inner sapphire ring burst matching win_cockpit_eye.png
+                drawCircle(
+                    color = Color(0xFF42C4FF).copy(alpha = 0.35f * lit),
+                    radius = irisR * 0.42f,
+                    center = c,
+                    style = Stroke(irisR * 0.08f)
+                )
             }
         }
     }
 
-    if (eyeTheme != EyeTheme.SHARINGAN) {
-        val pupilR = irisR * when (state) {
-            VoiceState.LISTENING -> 0.26f + amp * 0.07f
-            VoiceState.SPEAKING -> 0.24f + amp * 0.08f
-            VoiceState.THINKING -> 0.19f
-            VoiceState.PAUSED -> 0.14f
-            else -> 0.22f
+    // Pupil core matching exact Windows eyes
+    val pupilR = irisR * when (eyeTheme) {
+        EyeTheme.SHARINGAN -> 0.225f
+        EyeTheme.DEEP_FOCUS -> 0.17f
+        EyeTheme.ICE_BLUE -> when (state) {
+            VoiceState.LISTENING -> 0.30f + amp * 0.05f
+            VoiceState.SPEAKING -> 0.28f + amp * 0.06f
+            else -> 0.27f
         }
-        drawCircle(Color(0xFF05070B), pupilR, c)
-        drawCircle(accent.copy(alpha = 0.9f * lit), pupilR, c, style = Stroke(1.8f))
+    }
+    drawCircle(Color(0xFF030204), pupilR, c)
+    if (eyeTheme == EyeTheme.ICE_BLUE) {
+        drawCircle(Color(0xFF46CBFF).copy(alpha = 0.65f * lit), pupilR, c, style = Stroke(1.4f))
+        // Exact pinpoint ice-blue core light inside pupil (win_cockpit_eye.png)
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(pale.copy(alpha = 0.92f * lit), tone.copy(alpha = 0.5f * lit), Color.Transparent),
+                colors = listOf(Color(0xFFE6FAFF), Color(0xFF3CC8FF), Color.Transparent),
                 center = c,
-                radius = pupilR * 0.7f
+                radius = irisR * 0.11f
             ),
-            radius = pupilR * 0.7f,
+            radius = irisR * 0.11f,
             center = c
         )
     }
 
-    // Clear dome specular glass highlight (exact Fx.hlsl Lw highlight)
-    drawOval(
-        brush = Brush.radialGradient(
-            colors = listOf(Color.White.copy(alpha = 0.44f * lit), Color.Transparent),
-            center = Offset(c.x - irisR * 0.34f, c.y - irisR * 0.38f),
-            radius = irisR * 0.36f
-        ),
-        topLeft = Offset(c.x - irisR * 0.58f, c.y - irisR * 0.58f),
-        size = Size(irisR * 0.52f, irisR * 0.36f)
-    )
+    // Crisp angled white dome specular pill highlight (exact win_cockpit_eye.png & win_sharingan_eye.png!)
+    rotate(-30f, pivot = Offset(c.x - irisR * 0.30f, c.y - irisR * 0.42f)) {
+        drawOval(
+            color = Color.White.copy(alpha = 0.92f * lit),
+            topLeft = Offset(c.x - irisR * 0.50f, c.y - irisR * 0.51f),
+            size = Size(irisR * 0.38f, irisR * 0.16f)
+        )
+    }
 }
