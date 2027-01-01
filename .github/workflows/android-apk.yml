@@ -74,17 +74,38 @@ jobs:
           echo "code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
 
       - name: Run JVM unit tests
-        run: gradle testDebugUnitTest --no-daemon
+        shell: bash
+        run: |
+          set +e
+          gradle testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee /tmp/test.log
+          RC=${PIPESTATUS[0]}
+          if [ "$RC" -ne 0 ]; then
+            echo "### Test/Compile Error Summary" >> "$GITHUB_STEP_SUMMARY"
+            grep -E "e: |FAILED|FAILURE:|What went wrong|Caused by:|AssertionError|Exception|AAPT|ERROR:|> Could not|Unresolved reference" /tmp/test.log | head -n 10 | while IFS= read -r line; do
+              echo "::error::${line}"
+              echo "- \`${line}\`" >> "$GITHUB_STEP_SUMMARY"
+            done
+            exit "$RC"
+          fi
 
       - name: Build Android APK (Release)
+        shell: bash
         env:
           NEXUS_KEYSTORE_PASSWORD: ${{ secrets.NEXUS_KEYSTORE_PASSWORD }}
           NEXUS_KEY_ALIAS: ${{ secrets.NEXUS_KEY_ALIAS }}
           NEXUS_KEY_PASSWORD: ${{ secrets.NEXUS_KEY_PASSWORD }}
         run: |
-          gradle assembleRelease --no-daemon \
+          set +e
+          gradle assembleRelease --no-daemon --stacktrace \
             -PversionName="${{ steps.version.outputs.name }}" \
-            -PversionCode="${{ steps.version.outputs.code }}"
+            -PversionCode="${{ steps.version.outputs.code }}" 2>&1 | tee /tmp/build.log
+          RC=${PIPESTATUS[0]}
+          if [ "$RC" -ne 0 ]; then
+            grep -E "e: |FAILED|FAILURE:|What went wrong|Caused by:|AAPT|ERROR:|> Could not|Unresolved reference" /tmp/build.log | head -n 10 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            exit "$RC"
+          fi
 
       - name: Package APK and SHA256 checksum
         run: |
