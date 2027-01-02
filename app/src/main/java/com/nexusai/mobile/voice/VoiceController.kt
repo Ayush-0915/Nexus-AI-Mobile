@@ -840,6 +840,7 @@ class VoiceController(
 
     private fun speak(text: String) {
         if (!prefs.voiceRepliesEnabled) {
+            WakeWordService.pausedForCapture = false
             _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f) }
             resumeIfHandsFree()
             return
@@ -847,6 +848,7 @@ class VoiceController(
         // Strictly use Gemini Charon voice as requested (pairs with Groq/any fast brain)
         val hasGeminiKey = prefs.getApiKey("gemini").isNotEmpty()
         if (!hasGeminiKey) {
+            WakeWordService.pausedForCapture = false
             _ui.update {
                 it.copy(
                     state = VoiceState.IDLE,
@@ -863,12 +865,14 @@ class VoiceController(
             .trim()
             .take(750)
         if (cleanText.isEmpty()) {
+            WakeWordService.pausedForCapture = false
             _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f) }
             resumeIfHandsFree(320L)
             return
         }
         speakJob?.cancel()
         geminiTts.cancelActiveStream()
+        WakeWordService.pausedForCapture = true
         lateinit var thisJob: Job
         thisJob = scope.launch {
             val tStart = System.currentTimeMillis()
@@ -956,8 +960,8 @@ class VoiceController(
                     audioEngine.stopPlayback()
                     if (conversationOpen) {
                         audioEngine.stopCapture()
-                        WakeWordService.pausedForCapture = false
                     }
+                    WakeWordService.pausedForCapture = false
                 }
             }
             if (speakJob !== thisJob) return@launch

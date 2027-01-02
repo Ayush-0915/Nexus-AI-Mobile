@@ -570,7 +570,7 @@ fun SettingsScreen(
             }
 
             Text(
-                text = "Nexus AI Android v0.1.0 · Zero telemetry · MIT License · Developed by Ayushh",
+                text = "Nexus AI Android v${com.nexusai.mobile.BuildConfig.VERSION_NAME} · Zero telemetry · MIT License · Developed by Ayushh",
                 fontFamily = OxaniumFont,
                 fontSize = 10.sp,
                 color = NexusColors.InkFaint

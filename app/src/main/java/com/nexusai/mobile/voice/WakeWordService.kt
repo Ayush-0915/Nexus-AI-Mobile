@@ -240,8 +240,11 @@ class WakeWordService : Service() {
         val app = application as NexusApp
         app.soundFx.play(SoundFx.Cue.WAKE)
 
-        // If user said a command in one breath (e.g. "Hey Nexus turn on flashlight"), execute + speak it once!
+        // If user said a command in one breath (e.g. "Hey Nexus turn on flashlight"),
+        // pause wake listening right away so the spoken reply never echoes back into "Hey Nexus".
         if (trailingCommand.isNotBlank()) {
+            pausedForCapture = true
+            destroyRecognizer()
             app.voiceController.submitText(trailingCommand, fromVoice = true)
             return
         }
@@ -251,16 +254,11 @@ class WakeWordService : Service() {
             FloatingGlobeService.show(this)
         }
 
-        // Launch MainActivity straight into active listening (or answer trailing command)
+        // Launch MainActivity straight into active listening
         val launch = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            putExtra(EXTRA_AUTO_LISTEN, trailingCommand.isBlank())
+            putExtra(EXTRA_AUTO_LISTEN, true)
         }
         startActivity(launch)
-        if (trailingCommand.isNotBlank()) {
-            handler.postDelayed({
-                app.voiceController.submitText(trailingCommand, fromVoice = true)
-            }, 400L)
-        }
     }
 }

@@ -8,10 +8,8 @@ Developed by **Ayushh** · MIT License (see [NOTICE.md](NOTICE.md) for optional 
 
 ## Download Latest APK
 
-- **Release:** [Nexus AI Mobile v0.1.0](https://github.com/Ayush-0915/Nexus-AI-Mobile/releases/tag/v0.1.0) (`NexusAI-Android-v0.1.0.apk` + `SHA256.txt`)
+- **Release:** [Nexus AI Mobile v0.2.0](https://github.com/Ayush-0915/Nexus-AI-Mobile/releases/tag/v0.2.0) (`NexusAI-Android-v0.2.0.apk` + `SHA256.txt`)
 - Every push to `main` also builds and uploads the latest APK + `SHA256.txt` as a **GitHub Actions artifact**.
-
-> **Note:** `v0.1.0` was tagged before the latest v2 HUD redesign, strict Groq + Charon separation lock, and continuous hands-free mic updates. Grab the newest artifact from the **Actions** tab or build/tag a new release after testing.
 
 ---
 
