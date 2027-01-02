@@ -873,10 +873,10 @@ body.fullscreen .phone-screen { border-radius: 0; }
 
 .floating-globe {
   position: absolute;
-  right: 16px;
-  bottom: 96px;
-  width: 60px;
-  height: 60px;
+  right: 18px;
+  bottom: 98px;
+  width: 58px;
+  height: 58px;
   border-radius: 50%;
   border: 0;
   padding: 0;
@@ -885,61 +885,65 @@ body.fullscreen .phone-screen { border-radius: 0; }
   touch-action: none;
   display: grid;
   place-items: center;
-  background: radial-gradient(circle at 35% 30%, #173042 0%, #09111b 72%, #05080d 100%);
+  overflow: visible;
+  background: radial-gradient(circle at 32% 28%, #e0f2fe 0%, #38bdf8 26%, #6366f1 62%, #0b132b 100%);
   box-shadow:
-    0 12px 28px rgba(0, 0, 0, 0.65),
-    0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent),
-    inset 0 0 14px color-mix(in srgb, var(--core) 45%, transparent);
-  transition: left .24s cubic-bezier(.22,1,.36,1), right .24s cubic-bezier(.22,1,.36,1), top .24s cubic-bezier(.22,1,.36,1), bottom .24s cubic-bezier(.22,1,.36,1), transform .16s ease;
+    0 10px 28px rgba(0, 0, 0, 0.52),
+    0 0 24px rgba(56, 189, 248, 0.52),
+    0 0 42px rgba(99, 102, 241, 0.32),
+    inset 0 2px 10px rgba(255, 255, 255, 0.55);
+  transition: left .28s cubic-bezier(.22,1,.36,1), right .28s cubic-bezier(.22,1,.36,1), top .28s cubic-bezier(.22,1,.36,1), bottom .28s cubic-bezier(.22,1,.36,1), transform .18s ease, box-shadow .3s ease;
 }
-.floating-globe.dragging { transition: none; cursor: grabbing; transform: scale(1.08); }
+.floating-globe.dragging { transition: none; cursor: grabbing; transform: scale(1.1); }
+.floating-globe.seeing {
+  background: radial-gradient(circle at 32% 28%, #ecfdf5 0%, #34d399 28%, #0ea5e9 64%, #062129 100%);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.52),
+    0 0 28px rgba(52, 211, 153, 0.62),
+    0 0 48px rgba(56, 189, 248, 0.36),
+    inset 0 2px 10px rgba(255, 255, 255, 0.6);
+}
 .fg-halo {
-  position: absolute; inset: -7px; border-radius: 50%;
-  background: radial-gradient(circle, color-mix(in srgb, var(--core) 42%, transparent) 0%, transparent 72%);
-  animation: fgPulse 2.6s ease-in-out infinite;
+  position: absolute; inset: -10px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.38) 0%, rgba(167, 139, 250, 0.18) 46%, transparent 74%);
+  animation: fgPulse 3.2s ease-in-out infinite;
   pointer-events: none;
 }
+.floating-globe.seeing .fg-halo {
+  background: radial-gradient(circle, rgba(52, 211, 153, 0.44) 0%, rgba(56, 189, 248, 0.22) 48%, transparent 74%);
+  animation-duration: 2.1s;
+}
 .fg-scan {
-  position: absolute; inset: 1px; border-radius: 50%;
-  border: 1.5px solid transparent;
-  opacity: 0;
+  position: absolute; inset: 0; border-radius: 50%;
+  background: conic-gradient(from 0deg, rgba(255,255,255,0.45), rgba(56,189,248,0.12) 28%, rgba(167,139,250,0.45) 56%, transparent 82%);
+  mix-blend-mode: screen;
+  animation: fgSpin 4.6s linear infinite;
   pointer-events: none;
 }
 .floating-globe.seeing .fg-scan {
-  opacity: 1;
-  border-top-color: #5cd698;
-  border-bottom-color: rgba(92, 214, 152, 0.35);
-  animation: fgSpin 1.6s linear infinite;
+  background: conic-gradient(from 0deg, rgba(236,253,245,0.55), rgba(52,211,153,0.15) 30%, rgba(56,189,248,0.5) 60%, transparent 84%);
+  animation-duration: 2.6s;
 }
 .fg-ring {
-  position: absolute; inset: 7px; border-radius: 50%;
-  border: 1.8px solid transparent;
-  border-top-color: var(--accent);
-  border-right-color: color-mix(in srgb, var(--core) 50%, transparent);
-  animation: fgSpin 3.4s linear infinite;
+  position: absolute; inset: 1px; border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.36);
   pointer-events: none;
 }
 .fg-core {
-  position: relative; width: 22px; height: 22px; border-radius: 50%;
-  background: radial-gradient(circle at 35% 32%, #ffffff 0%, var(--accent) 44%, var(--core) 100%);
-  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 90%, transparent);
+  position: relative; width: 32px; height: 32px; border-radius: 50%;
+  background: radial-gradient(circle at 36% 32%, rgba(255,255,255,0.92) 0%, rgba(125,211,252,0.52) 48%, transparent 78%);
+  filter: blur(1px);
+  animation: fgPulse 2.8s ease-in-out infinite reverse;
   pointer-events: none;
 }
 .fg-status-dot {
-  position: absolute; top: 3px; right: 3px; width: 11px; height: 11px; border-radius: 50%;
-  background: #5cd698; border: 2px solid #070a0f;
+  position: absolute; top: 2px; right: 2px; width: 10px; height: 10px; border-radius: 50%;
+  background: #34d399; border: 2px solid rgba(7, 10, 15, 0.85);
   pointer-events: none;
 }
 .floating-globe.seeing .fg-status-dot { background: #38bdf8; box-shadow: 0 0 10px #38bdf8; }
-.fg-badge {
-  position: absolute; bottom: -15px; left: 50%; transform: translateX(-50%);
-  font-family: "Oxanium", sans-serif; font-size: 7.5px; letter-spacing: 0.9px;
-  padding: 2px 6px; border-radius: 999px; white-space: nowrap;
-  color: var(--ice); background: rgba(7, 10, 15, 0.92);
-  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
-  pointer-events: none;
-}
-.floating-globe.seeing .fg-badge { color: #5cd698; border-color: rgba(92, 214, 152, 0.6); }
+.fg-badge { display: none; }
+.floating-globe.seeing .fg-badge { display: none; }
 
 .globe-menu {
   position: absolute; left: 18px; right: 18px; bottom: 182px; z-index: 47;

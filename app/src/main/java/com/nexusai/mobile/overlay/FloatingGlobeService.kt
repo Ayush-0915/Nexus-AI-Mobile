@@ -15,7 +15,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
-import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -290,85 +289,131 @@ class FloatingGlobeService : Service() {
     }
 
     private class GlobeView(context: Context) : View(context) {
-        private var angle = 0f
+        private var phase = 0f
         private var seeing = false
-        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val clipPath = android.graphics.Path()
+        private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val blobPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val dotBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#070A0F") }
-        private val arc = RectF()
+        private val dotRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#CC070B12") }
 
-        private val spin = ValueAnimator.ofFloat(0f, 360f).apply {
-            duration = 2800L
+        private val pulse = ValueAnimator.ofFloat(0f, (Math.PI * 2).toFloat()).apply {
+            duration = 4200L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
-                angle = it.animatedValue as Float
+                phase = it.animatedValue as Float
                 invalidate()
             }
         }
 
-        init { spin.start() }
+        init { pulse.start() }
 
         fun setSeeing(on: Boolean) {
             seeing = on
             invalidate()
         }
 
-        fun stopAnim() { spin.cancel() }
+        fun stopAnim() { pulse.cancel() }
 
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
             val cx = w / 2f
             val cy = h / 2f
-            val r = minOf(w, h) * 0.44f
+            val maxR = minOf(w, h) * 0.44f
+            val breathe = 1f + 0.045f * kotlin.math.sin(phase.toDouble()).toFloat()
+            val r = maxR * 0.78f * breathe
 
-            // Outer ambient sphere
-            bgPaint.shader = RadialGradient(
-                cx - r * 0.25f, cy - r * 0.25f, r,
-                intArrayOf(Color.parseColor("#183247"), Color.parseColor("#09111B"), Color.parseColor("#05080D")),
-                floatArrayOf(0f, 0.7f, 1f), Shader.TileMode.CLAMP
+            // Soft outer Siri / Gemini ambient bloom (no hard circle border)
+            val auraColor = if (seeing) Color.parseColor("#6634D399") else Color.parseColor("#6638BDF8")
+            auraPaint.shader = RadialGradient(
+                cx, cy, maxR * (if (seeing) 1.12f else 1.04f),
+                intArrayOf(auraColor, Color.parseColor("#246366F1"), Color.TRANSPARENT),
+                floatArrayOf(0.2f, 0.65f, 1f),
+                Shader.TileMode.CLAMP
             )
-            canvas.drawCircle(cx, cy, r, bgPaint)
+            canvas.drawCircle(cx, cy, maxR * 1.1f, auraPaint)
 
-            // Outer rim border
-            ringPaint.strokeWidth = r * 0.08f
-            ringPaint.color = if (seeing) Color.parseColor("#A05CD698") else Color.parseColor("#7080DBED")
-            canvas.drawCircle(cx, cy, r * 0.96f, ringPaint)
+            // Subtle drop shadow for floating depth
+            shadowPaint.shader = RadialGradient(
+                cx, cy + r * 0.16f, r * 1.15f,
+                intArrayOf(Color.parseColor("#70000000"), Color.TRANSPARENT),
+                floatArrayOf(0.45f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy + r * 0.12f, r * 1.15f, shadowPaint)
 
-            // Rotating arc ring
-            val rr = r * 0.74f
-            arc.set(cx - rr, cy - rr, cx + rr, cy + rr)
-            ringPaint.strokeWidth = r * 0.075f
-            ringPaint.color = if (seeing) Color.parseColor("#5CD698") else Color.parseColor("#80DBED")
-            canvas.drawArc(arc, angle, 110f, false, ringPaint)
+            // Clip inside the smooth luminous sphere
+            clipPath.reset()
+            clipPath.addCircle(cx, cy, r, android.graphics.Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(clipPath)
 
-            // Reverse radar arc when seeing screen
-            if (seeing) {
-                val sr = r * 0.56f
-                arc.set(cx - sr, cy - sr, cx + sr, cy + sr)
-                ringPaint.strokeWidth = r * 0.06f
-                ringPaint.color = Color.parseColor("#38BDF8")
-                canvas.drawArc(arc, -angle * 1.4f, 130f, false, ringPaint)
+            // Deep glossy core backdrop
+            basePaint.shader = RadialGradient(
+                cx - r * 0.2f, cy - r * 0.28f, r * 1.25f,
+                if (seeing) intArrayOf(Color.parseColor("#0D3B3E"), Color.parseColor("#071C2E"), Color.parseColor("#040914"))
+                else intArrayOf(Color.parseColor("#112D58"), Color.parseColor("#0A1533"), Color.parseColor("#050914")),
+                floatArrayOf(0f, 0.58f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, r, basePaint)
+
+            // Flowing Siri / Gemini silk aurora ribbons (3 softly orbiting color blooms)
+            val s1 = kotlin.math.sin(phase.toDouble()).toFloat()
+            val c1 = kotlin.math.cos(phase.toDouble()).toFloat()
+            val s2 = kotlin.math.sin((phase * 1.3f + 2.1f).toDouble()).toFloat()
+            val c2 = kotlin.math.cos((phase * 1.3f + 2.1f).toDouble()).toFloat()
+            val s3 = kotlin.math.sin((phase * 0.85f + 4.2f).toDouble()).toFloat()
+            val c3 = kotlin.math.cos((phase * 0.85f + 4.2f).toDouble()).toFloat()
+
+            fun drawBloom(bx: Float, by: Float, br: Float, inner: Int, mid: Int) {
+                blobPaint.shader = RadialGradient(
+                    bx, by, br,
+                    intArrayOf(inner, mid, Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(bx, by, br, blobPaint)
             }
 
-            // Glowing core orb
-            val cr = r * 0.36f
-            corePaint.shader = RadialGradient(
-                cx - cr * 0.3f, cy - cr * 0.3f, cr,
-                intArrayOf(Color.WHITE, Color.parseColor("#80DBED"), Color.parseColor("#2494FF")),
-                floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(cx, cy, cr, corePaint)
+            if (seeing) {
+                drawBloom(cx + c1 * r * 0.42f, cy + s1 * r * 0.36f, r * 0.92f, Color.parseColor("#EE6EE7B7"), Color.parseColor("#9910B981"))
+                drawBloom(cx + c2 * r * 0.40f, cy + s2 * r * 0.40f, r * 0.88f, Color.parseColor("#DD7DD3FC"), Color.parseColor("#880284C7"))
+                drawBloom(cx + c3 * r * 0.34f, cy + s3 * r * 0.38f, r * 0.78f, Color.parseColor("#CCECFEFF"), Color.parseColor("#6638BDF8"))
+            } else {
+                // Signature Gemini/Siri electric cyan + sapphire + soft violet plasma swirl
+                drawBloom(cx + c1 * r * 0.42f, cy + s1 * r * 0.34f, r * 0.95f, Color.parseColor("#EE7DD3FC"), Color.parseColor("#990EA5E9"))
+                drawBloom(cx + c2 * r * 0.38f, cy + s2 * r * 0.42f, r * 0.90f, Color.parseColor("#CCA78BFA"), Color.parseColor("#776366F1"))
+                drawBloom(cx + c3 * r * 0.34f, cy + s3 * r * 0.36f, r * 0.76f, Color.parseColor("#DDE0F2FE"), Color.parseColor("#6638BDF8"))
+            }
 
-            // Top-right status dot (green = online, blue = seeing)
-            val dx = cx + r * 0.66f
-            val dy = cy - r * 0.66f
-            canvas.drawCircle(dx, dy, r * 0.22f, dotBorder)
-            dotPaint.color = if (seeing) Color.parseColor("#38BDF8") else Color.parseColor("#5CD698")
-            canvas.drawCircle(dx, dy, r * 0.15f, dotPaint)
+            // Soft specular glass sheen near top-left
+            glassPaint.shader = RadialGradient(
+                cx - r * 0.30f, cy - r * 0.36f, r * 0.65f,
+                intArrayOf(Color.parseColor("#A8FFFFFF"), Color.parseColor("#24FFFFFF"), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.48f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx - r * 0.24f, cy - r * 0.28f, r * 0.62f, glassPaint)
+            canvas.restore()
+
+            // Delicate iridescent rim (whisper-thin, like Siri / Gemini glass orb)
+            rimPaint.strokeWidth = r * 0.055f
+            rimPaint.color = if (seeing) Color.parseColor("#88A7F3D0") else Color.parseColor("#88BAE6FD")
+            canvas.drawCircle(cx, cy, r, rimPaint)
+
+            // Tiny minimal status dot on the rim (emerald = online, bright cyan = seeing screen)
+            val dx = cx + r * 0.72f
+            val dy = cy - r * 0.70f
+            canvas.drawCircle(dx, dy, r * 0.16f, dotRingPaint)
+            dotPaint.color = if (seeing) Color.parseColor("#38BDF8") else Color.parseColor("#34D399")
+            canvas.drawCircle(dx, dy, r * 0.105f, dotPaint)
         }
     }
 }
