@@ -319,6 +319,21 @@ fun SettingsScreen(
                             .clip(RoundedCornerShape(6.dp))
                             .border(1.dp, NexusColors.borderFor(eyeTheme), RoundedCornerShape(6.dp))
                             .clickable {
+                                val intent = android.content.Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                runCatching { context.startActivity(intent) }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text("Set as Default Assistant (Power / corner swipe)", fontFamily = AnekFont, fontSize = 12.sp, color = accent)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .border(1.dp, NexusColors.borderFor(eyeTheme), RoundedCornerShape(6.dp))
+                            .clickable {
                                 val intent = android.content.Intent(
                                     android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                                     android.net.Uri.parse("package:${context.packageName}")
