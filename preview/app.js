@@ -2489,45 +2489,54 @@ const fgBadge = $("fgBadge");
 const siriEdgeGlow = $("siriEdgeGlow");
 const siriSheet = $("siriSheet");
 const siriWaveCanvas = $("siriWaveCanvas");
+const siriMiniWave = $("siriMiniWave");
 let seeingScreen = false;
 let siriOpen = false;
 let siriWaveRaf = null;
+let siriMiniRaf = null;
 let siriWavePhase = 0;
 
-function drawSiriWave() {
-  if (!siriOpen || !siriWaveCanvas) { siriWaveRaf = null; return; }
-  const c = siriWaveCanvas.getContext("2d");
-  const w = siriWaveCanvas.width, h = siriWaveCanvas.height, mid = h / 2;
+function drawSiriRibbons(canvas, phase, strength, isSeeing) {
+  if (!canvas) return;
+  const c = canvas.getContext("2d");
+  const w = canvas.width, h = canvas.height, mid = h / 2;
   c.clearRect(0, 0, w, h);
-  const active = ["LISTENING", "SPEAKING", "THINKING"].includes(state.voiceState);
-  siriWavePhase += active ? 0.14 : 0.04;
-  const amp = active ? Math.max(0.28, state.amplitude) : 0.12;
-  const ribbons = [
-    ["#38bdf8", 1.0, 0],
-    ["#a78bfa", 0.78, 1.8],
-    ["#f472b6", 0.62, 3.6],
-  ];
+  const ribbons = isSeeing
+    ? [["#6ee7b7", 1.0, 0], ["#38bdf8", 0.78, 1.8], ["#a7f3d0", 0.6, 3.6]]
+    : [["#38bdf8", 1.0, 0], ["#a78bfa", 0.78, 1.8], ["#f472b6", 0.62, 3.6]];
   ribbons.forEach(([col, scale, off], idx) => {
     const grad = c.createLinearGradient(0, 0, w, 0);
     grad.addColorStop(0, "transparent");
     grad.addColorStop(0.5, col);
     grad.addColorStop(1, "transparent");
     c.strokeStyle = grad;
-    c.lineWidth = 3.2 - idx * 0.6;
-    c.globalAlpha = active ? 0.92 : 0.45;
+    c.lineWidth = (h > 40 ? 4.2 : 3.2) - idx * 0.7;
+    c.globalAlpha = 0.92;
     c.beginPath();
-    for (let i = 0; i <= 56; i++) {
-      const u = i / 56;
+    for (let i = 0; i <= 48; i++) {
+      const u = i / 48;
       const x = u * w;
       const env = Math.sin(u * Math.PI);
-      const y = mid + Math.sin(u * 10 + siriWavePhase * (1.2 + idx * 0.35) + off) * (mid * 0.85 * env * scale * amp);
+      const y = mid + Math.sin(u * 9 + phase * (1.2 + idx * 0.35) + off) * (mid * 0.82 * env * scale * strength);
       if (i === 0) c.moveTo(x, y);
       else c.lineTo(x, y);
     }
     c.stroke();
   });
   c.globalAlpha = 1;
-  siriWaveRaf = requestAnimationFrame(drawSiriWave);
+}
+
+function drawSiriMiniLoop() {
+  if (!floatingGlobe || floatingGlobe.classList.contains("hidden")) { siriMiniRaf = null; return; }
+  const active = ["LISTENING", "SPEAKING", "THINKING"].includes(state.voiceState);
+  siriWavePhase += active ? 0.12 : 0.045;
+  drawSiriRibbons(siriMiniWave, siriWavePhase, active ? Math.max(0.5, state.amplitude) : 0.34, seeingScreen);
+  if (siriOpen) drawSiriRibbons(siriWaveCanvas, siriWavePhase, active ? Math.max(0.32, state.amplitude) : 0.16, seeingScreen);
+  siriMiniRaf = requestAnimationFrame(drawSiriMiniLoop);
+}
+
+function drawSiriWave() {
+  if (!siriMiniRaf) siriMiniRaf = requestAnimationFrame(drawSiriMiniLoop);
 }
 
 function syncSiriOverlay() {
@@ -2607,17 +2616,24 @@ function setMiniGlobeMode(on) {
   floatingGlobe?.classList.toggle("hidden", !on);
   globeMenu?.classList.add("hidden");
   if (!on) closeSiriOverlay(false);
-  if (on) { updateHomeClock(); updateGlobeUi(); playCue("shift"); }
-  else { playCue("activate"); }
+  if (on) {
+    updateHomeClock();
+    updateGlobeUi();
+    if (!siriMiniRaf) siriMiniRaf = requestAnimationFrame(drawSiriMiniLoop);
+    playCue("shift");
+  } else {
+    playCue("activate");
+  }
 }
 function placeGlobeCorner(corner) {
   if (!floatingGlobe) return;
-  floatingGlobe.style.left = floatingGlobe.style.right = floatingGlobe.style.top = floatingGlobe.style.bottom = "";
-  if (corner.includes("l")) floatingGlobe.style.left = "16px";
-  else floatingGlobe.style.right = "16px";
-  if (corner.includes("t")) floatingGlobe.style.top = "52px";
-  else floatingGlobe.style.bottom = "96px";
-  store.set("nexus.globeCorner", corner);
+  floatingGlobe.style.left = "50%";
+  floatingGlobe.style.right = "";
+  floatingGlobe.style.top = "";
+  floatingGlobe.style.bottom = "";
+  if (corner.includes("t")) floatingGlobe.style.top = "44px";
+  else floatingGlobe.style.bottom = "94px";
+  store.set("nexus.globeCorner", corner.includes("t") ? "t" : "b");
 }
 placeGlobeCorner(store.get("nexus.globeCorner", "br"));
 

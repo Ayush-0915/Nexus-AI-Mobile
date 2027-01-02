@@ -95,7 +95,7 @@ class FloatingGlobeService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private var globeView: GlobeView? = null
+    private var globeView: SiriBarView? = null
     private var edgeGlowView: SiriEdgeGlowView? = null
     private var siriSheet: LinearLayout? = null
     private var menuView: LinearLayout? = null
@@ -169,8 +169,8 @@ class FloatingGlobeService : Service() {
     private fun startAsForeground() {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(CHANNEL_ID, "Nexus Corner Globe", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Shows when Nexus AI Siri-style globe is active over other apps"
+            val ch = NotificationChannel(CHANNEL_ID, "Nexus Siri Bar", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Shows when Nexus AI Siri bar is active over other apps"
                 setShowBadge(false)
             }
             nm.createNotificationChannel(ch)
@@ -191,8 +191,8 @@ class FloatingGlobeService : Service() {
             @Suppress("DEPRECATION") Notification.Builder(this)
         }
         val notif = notifBuilder
-            .setContentTitle(if (seeing) "Nexus AI · Screen Watch Active" else "Nexus AI · Ready (Tap Globe)")
-            .setContentText("Tap the floating globe anywhere to talk like Siri.")
+            .setContentTitle(if (seeing) "Nexus AI · Screen Watch Active" else "Nexus AI · Siri Bar Ready")
+            .setContentText("Tap the Siri wave bar anywhere to speak.")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openIntent)
             .addAction(0, "Hide", hideIntent)
@@ -209,23 +209,22 @@ class FloatingGlobeService : Service() {
     @SuppressLint("ClickableViewAccessibility")
     private fun showGlobe() {
         val density = resources.displayMetrics.density
-        val sizePx = (66 * density).toInt()
-        val marginPx = (14 * density).toInt()
+        val barW = (146 * density).toInt()
+        val barH = (38 * density).toInt()
+        val dm = resources.displayMetrics
         globeParams = WindowManager.LayoutParams(
-            sizePx, sizePx, overlayWindowType(),
+            barW, barH, overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            x = (dm.widthPixels - barW) / 2
+            val savedTop = getSharedPreferences(PREF, MODE_PRIVATE).getString(KEY_CORNER, "b") == "t"
+            y = if (savedTop) (46 * density).toInt() else dm.heightPixels - barH - (96 * density).toInt()
         }
 
-        val dm = resources.displayMetrics
-        val savedCorner = getSharedPreferences(PREF, MODE_PRIVATE).getString(KEY_CORNER, "br") ?: "br"
-        globeParams.x = if (savedCorner.contains("l")) marginPx else dm.widthPixels - sizePx - marginPx
-        globeParams.y = if (savedCorner.contains("t")) (92 * density).toInt() else dm.heightPixels - sizePx - (112 * density).toInt()
-
-        val gv = GlobeView(this).apply { setSeeing(seeing) }
-        globeView = gv
+        val bar = SiriBarView(this).apply { setSeeing(seeing) }
+        globeView = bar
 
         var startX = 0; var startY = 0
         var touchX = 0f; var touchY = 0f
@@ -238,7 +237,7 @@ class FloatingGlobeService : Service() {
             }
         }
 
-        gv.setOnTouchListener { _, ev ->
+        bar.setOnTouchListener { _, ev ->
             when (ev.action) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = globeParams.x; startY = globeParams.y
@@ -257,9 +256,9 @@ class FloatingGlobeService : Service() {
                         removeMenu()
                     }
                     if (moved) {
-                        globeParams.x = (startX + dx).coerceIn(0, dm.widthPixels - sizePx)
-                        globeParams.y = (startY + dy).coerceIn((32 * density).toInt(), dm.heightPixels - sizePx - (42 * density).toInt())
-                        try { wm.updateViewLayout(gv, globeParams) } catch (_: Exception) {}
+                        globeParams.x = (startX + dx).coerceIn((12 * density).toInt(), dm.widthPixels - barW - (12 * density).toInt())
+                        globeParams.y = (startY + dy).coerceIn((36 * density).toInt(), dm.heightPixels - barH - (32 * density).toInt())
+                        try { wm.updateViewLayout(bar, globeParams) } catch (_: Exception) {}
                     }
                     true
                 }
@@ -270,13 +269,11 @@ class FloatingGlobeService : Service() {
                         removeMenu()
                         invokeSiri()
                     } else {
-                        val isLeft = globeParams.x + sizePx / 2 < dm.widthPixels / 2
-                        val isTop = globeParams.y + sizePx / 2 < dm.heightPixels / 2
-                        val corner = (if (isTop) "t" else "b") + (if (isLeft) "l" else "r")
-                        globeParams.x = if (isLeft) marginPx else dm.widthPixels - sizePx - marginPx
-                        globeParams.y = if (isTop) (92 * density).toInt() else dm.heightPixels - sizePx - (112 * density).toInt()
-                        getSharedPreferences(PREF, MODE_PRIVATE).edit().putString(KEY_CORNER, corner).apply()
-                        try { wm.updateViewLayout(gv, globeParams) } catch (_: Exception) {}
+                        val isTop = globeParams.y + barH / 2 < dm.heightPixels / 2
+                        globeParams.x = (dm.widthPixels - barW) / 2
+                        globeParams.y = if (isTop) (46 * density).toInt() else dm.heightPixels - barH - (96 * density).toInt()
+                        getSharedPreferences(PREF, MODE_PRIVATE).edit().putString(KEY_CORNER, if (isTop) "t" else "b").apply()
+                        try { wm.updateViewLayout(bar, globeParams) } catch (_: Exception) {}
                     }
                     true
                 }
@@ -284,7 +281,7 @@ class FloatingGlobeService : Service() {
             }
         }
 
-        wm.addView(gv, globeParams)
+        wm.addView(bar, globeParams)
     }
 
     private fun invokeSiri() {
@@ -565,10 +562,8 @@ class FloatingGlobeService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            val onRight = globeParams.x > dm.widthPixels / 2
-            x = if (onRight) (globeParams.x - (168 * d).toInt()).coerceAtLeast((12 * d).toInt()) else globeParams.x
-            y = if (globeParams.y > dm.heightPixels / 2) globeParams.y - (142 * d).toInt() else globeParams.y + (72 * d).toInt()
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = if (globeParams.y > dm.heightPixels / 2) globeParams.y - (142 * d).toInt() else globeParams.y + (50 * d).toInt()
         }
         menuView = panel
         wm.addView(panel, mp)
@@ -705,23 +700,26 @@ class FloatingGlobeService : Service() {
         }
     }
 
-    private class GlobeView(context: Context) : View(context) {
+    /** Minimal Apple Intelligence / Siri-style floating wave bar (replaces round globe). */
+    private class SiriBarView(context: Context) : View(context) {
         private var phase = 0f
         private var seeing = false
         private var voiceState = VoiceState.IDLE
         private var amp = 0f
-        private val clipPath = Path()
-        private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val blobPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val path = Path()
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#D60A101E") }
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            maskFilter = BlurMaskFilter(12f, BlurMaskFilter.Blur.NORMAL)
+        }
         private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val dotRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#CC070B12") }
+        private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
 
         private val pulse = ValueAnimator.ofFloat(0f, (Math.PI * 2).toFloat()).apply {
-            duration = 3800L
+            duration = 2400L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
@@ -730,7 +728,10 @@ class FloatingGlobeService : Service() {
             }
         }
 
-        init { pulse.start() }
+        init {
+            setLayerType(LAYER_TYPE_SOFTWARE, null)
+            pulse.start()
+        }
 
         fun setSeeing(on: Boolean) {
             seeing = on
@@ -748,108 +749,63 @@ class FloatingGlobeService : Service() {
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
-            val cx = w / 2f
-            val cy = h / 2f
-            val maxR = minOf(w, h) * 0.44f
+            val pad = 5f
+            val r = (h - pad * 2f) / 2f
             val active = voiceState == VoiceState.LISTENING || voiceState == VoiceState.SPEAKING || voiceState == VoiceState.THINKING
-            val breathe = 1f + 0.045f * sin(phase.toDouble()).toFloat() + (if (active) amp * 0.12f else 0f)
-            val r = maxR * 0.78f * breathe
 
-            val auraColor = when {
-                active -> Color.parseColor("#99A78BFA")
-                seeing -> Color.parseColor("#6634D399")
-                else -> Color.parseColor("#6638BDF8")
+            val colors = when {
+                seeing -> intArrayOf(Color.parseColor("#34D399"), Color.parseColor("#38BDF8"), Color.parseColor("#6EE7B7"), Color.parseColor("#34D399"))
+                else -> intArrayOf(Color.parseColor("#38BDF8"), Color.parseColor("#818CF8"), Color.parseColor("#C084FC"), Color.parseColor("#F472B6"), Color.parseColor("#38BDF8"))
             }
-            auraPaint.shader = RadialGradient(
-                cx, cy, maxR * (if (active || seeing) 1.15f else 1.04f),
-                intArrayOf(auraColor, Color.parseColor("#336366F1"), Color.TRANSPARENT),
-                floatArrayOf(0.2f, 0.65f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(cx, cy, maxR * 1.12f, auraPaint)
+            val mat = android.graphics.Matrix().apply { setRotate(phase * 57.3f, w / 2f, h / 2f) }
+            val sweep = SweepGradient(w / 2f, h / 2f, colors, null).apply { setLocalMatrix(mat) }
 
-            shadowPaint.shader = RadialGradient(
-                cx, cy + r * 0.16f, r * 1.15f,
-                intArrayOf(Color.parseColor("#70000000"), Color.TRANSPARENT),
-                floatArrayOf(0.45f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(cx, cy + r * 0.12f, r * 1.15f, shadowPaint)
+            // Soft outer Siri halo
+            glowPaint.shader = sweep
+            glowPaint.strokeWidth = if (active) 9f else 5f
+            glowPaint.alpha = if (active) 220 else 135
+            canvas.drawRoundRect(pad, pad, w - pad, h - pad, r, r, glowPaint)
 
-            clipPath.reset()
-            clipPath.addCircle(cx, cy, r, Path.Direction.CW)
-            canvas.save()
-            canvas.clipPath(clipPath)
+            // Dark translucent pill body
+            canvas.drawRoundRect(pad, pad, w - pad, h - pad, r, r, bgPaint)
 
-            basePaint.shader = RadialGradient(
-                cx - r * 0.2f, cy - r * 0.28f, r * 1.25f,
-                if (seeing) intArrayOf(Color.parseColor("#0D3B3E"), Color.parseColor("#071C2E"), Color.parseColor("#040914"))
-                else intArrayOf(Color.parseColor("#112D58"), Color.parseColor("#0A1533"), Color.parseColor("#050914")),
-                floatArrayOf(0f, 0.58f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(cx, cy, r, basePaint)
-
-            val speedMul = if (active) 2.2f else 1.0f
-            val s1 = sin((phase * speedMul).toDouble()).toFloat()
-            val c1 = cos((phase * speedMul).toDouble()).toFloat()
-            val s2 = sin((phase * speedMul * 1.3f + 2.1f).toDouble()).toFloat()
-            val c2 = cos((phase * speedMul * 1.3f + 2.1f).toDouble()).toFloat()
-            val s3 = sin((phase * speedMul * 0.85f + 4.2f).toDouble()).toFloat()
-            val c3 = cos((phase * speedMul * 0.85f + 4.2f).toDouble()).toFloat()
-
-            fun drawBloom(bx: Float, by: Float, br: Float, inner: Int, mid: Int) {
-                blobPaint.shader = RadialGradient(
-                    bx, by, br,
-                    intArrayOf(inner, mid, Color.TRANSPARENT),
-                    floatArrayOf(0f, 0.52f, 1f),
+            // Flowing internal Siri sine ribbons
+            val midY = h / 2f
+            val strength = if (active) (0.45f + amp * 0.55f) else 0.30f
+            val ribbons = if (seeing) {
+                listOf(Triple("#6EE7B7", 1.0f, 0f), Triple("#38BDF8", 0.78f, 1.9f), Triple("#A7F3D0", 0.6f, 3.8f))
+            } else {
+                listOf(Triple("#38BDF8", 1.0f, 0f), Triple("#A78BFA", 0.80f, 1.9f), Triple("#F472B6", 0.62f, 3.8f))
+            }
+            val xStart = pad + 14f
+            val xEnd = w - pad - 14f
+            val span = (xEnd - xStart).coerceAtLeast(1f)
+            ribbons.forEachIndexed { idx, (hex, scale, offset) ->
+                path.reset()
+                val steps = 36
+                for (i in 0..steps) {
+                    val u = i.toFloat() / steps
+                    val x = xStart + u * span
+                    val env = sin(u * Math.PI).toFloat()
+                    val y = midY + sin(u * 8.0 + phase * (1.2 + idx * 0.35) + offset).toFloat() * (r * 0.78f * env * scale * strength)
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                wavePaint.shader = LinearGradient(
+                    xStart, 0f, xEnd, 0f,
+                    intArrayOf(Color.TRANSPARENT, Color.parseColor(hex), Color.TRANSPARENT),
+                    null,
                     Shader.TileMode.CLAMP
                 )
-                canvas.drawCircle(bx, by, br, blobPaint)
+                wavePaint.strokeWidth = 3.2f - idx * 0.6f
+                wavePaint.alpha = if (active) 245 else 200
+                canvas.drawPath(path, wavePaint)
             }
 
-            if (active) {
-                // Full Siri / Apple Intelligence electric cyan + violet + magenta aurora when listening/speaking
-                drawBloom(cx + c1 * r * 0.44f, cy + s1 * r * 0.36f, r * 0.96f, Color.parseColor("#EE38BDF8"), Color.parseColor("#990EA5E9"))
-                drawBloom(cx + c2 * r * 0.40f, cy + s2 * r * 0.42f, r * 0.92f, Color.parseColor("#EEC084FC"), Color.parseColor("#887C3AED"))
-                drawBloom(cx + c3 * r * 0.36f, cy + s3 * r * 0.38f, r * 0.82f, Color.parseColor("#CCF472B6"), Color.parseColor("#66EC4899"))
-            } else if (seeing) {
-                drawBloom(cx + c1 * r * 0.42f, cy + s1 * r * 0.36f, r * 0.92f, Color.parseColor("#EE6EE7B7"), Color.parseColor("#9910B981"))
-                drawBloom(cx + c2 * r * 0.40f, cy + s2 * r * 0.40f, r * 0.88f, Color.parseColor("#DD7DD3FC"), Color.parseColor("#880284C7"))
-                drawBloom(cx + c3 * r * 0.34f, cy + s3 * r * 0.38f, r * 0.78f, Color.parseColor("#CCECFEFF"), Color.parseColor("#6638BDF8"))
-            } else {
-                drawBloom(cx + c1 * r * 0.42f, cy + s1 * r * 0.34f, r * 0.95f, Color.parseColor("#EE7DD3FC"), Color.parseColor("#990EA5E9"))
-                drawBloom(cx + c2 * r * 0.38f, cy + s2 * r * 0.42f, r * 0.90f, Color.parseColor("#CCA78BFA"), Color.parseColor("#776366F1"))
-                drawBloom(cx + c3 * r * 0.34f, cy + s3 * r * 0.36f, r * 0.76f, Color.parseColor("#DDE0F2FE"), Color.parseColor("#6638BDF8"))
-            }
-
-            glassPaint.shader = RadialGradient(
-                cx - r * 0.30f, cy - r * 0.36f, r * 0.65f,
-                intArrayOf(Color.parseColor("#A8FFFFFF"), Color.parseColor("#24FFFFFF"), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.48f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(cx - r * 0.24f, cy - r * 0.28f, r * 0.62f, glassPaint)
-            canvas.restore()
-
-            rimPaint.strokeWidth = r * 0.055f
-            rimPaint.color = when {
-                active -> Color.parseColor("#CCF0ABFC")
-                seeing -> Color.parseColor("#88A7F3D0")
-                else -> Color.parseColor("#88BAE6FD")
-            }
-            canvas.drawCircle(cx, cy, r, rimPaint)
-
-            val dx = cx + r * 0.72f
-            val dy = cy - r * 0.70f
-            canvas.drawCircle(dx, dy, r * 0.16f, dotRingPaint)
-            dotPaint.color = when {
-                voiceState == VoiceState.LISTENING -> Color.parseColor("#F472B6")
-                active -> Color.parseColor("#A78BFA")
-                seeing -> Color.parseColor("#38BDF8")
-                else -> Color.parseColor("#34D399")
-            }
-            canvas.drawCircle(dx, dy, r * 0.105f, dotPaint)
+            // Crisp thin iridescent border
+            rimPaint.shader = sweep
+            rimPaint.strokeWidth = if (active) 3.2f else 2.0f
+            rimPaint.alpha = if (active) 245 else 185
+            canvas.drawRoundRect(pad, pad, w - pad, h - pad, r, r, rimPaint)
         }
     }
 }

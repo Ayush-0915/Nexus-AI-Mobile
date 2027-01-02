@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#070a0f" />
   <title>Nexus AI · Mobile Android Preview</title>
   <link rel="icon" href="assets/nexus-logo.png" />
-  <link rel="stylesheet" href="app.css?v=22" />
+  <link rel="stylesheet" href="app.css?v=23" />
 </head>
 <body data-theme="ice">
   <div class="blueprint-grid" aria-hidden="true"></div>
@@ -257,7 +257,7 @@
             <div class="home-app"><span class="ha-ico ha-cl">S</span><small>Classroom</small></div>
             <button id="homeOpenNexusBtn" type="button" class="home-app home-app-btn"><span class="ha-ico ha-nx">◉</span><small>Nexus AI</small></button>
           </div>
-          <div class="home-tip">Tap the globe anytime to talk like <strong>Siri</strong> right over the home screen. Drag to any corner, or hold for quick menu.</div>
+          <div class="home-tip">Tap the glowing <strong>Siri wave bar</strong> below anytime to speak right over the home screen. Hold for quick menu.</div>
         </div>
 
         <!-- SIRI-STYLE IRIDESCENT 4-EDGE GLOW (over home screen when globe invoked) -->
@@ -288,14 +288,9 @@
           </form>
         </div>
 
-        <!-- DRAGGABLE FLOATING CORNER GLOBE (visible in normal phone home screen preview) -->
-        <button id="floatingGlobe" type="button" class="floating-globe hidden" aria-label="Nexus AI floating status globe">
-          <span class="fg-halo"></span>
-          <span class="fg-scan"></span>
-          <span class="fg-ring"></span>
-          <span class="fg-core"></span>
-          <span class="fg-status-dot"></span>
-          <span id="fgBadge" class="fg-badge">ONLINE</span>
+        <!-- MINIMAL SIRI-LIKE FLOATING WAVE BAR (no round globe!) -->
+        <button id="floatingGlobe" type="button" class="siri-dock-bar hidden" aria-label="Nexus AI Siri voice bar">
+          <canvas id="siriMiniWave" width="240" height="48" class="siri-mini-wave" aria-hidden="true"></canvas>
         </button>
 
         <div id="globeMenu" class="chamfer-card globe-menu hidden" role="dialog" aria-label="Nexus AI quick controls">
@@ -321,6 +316,6 @@
       </div>
     </div>
   </div>
-  <script type="module" src="app.js?v=26"></script>
+  <script type="module" src="app.js?v=27"></script>
 </body>
 </html>
