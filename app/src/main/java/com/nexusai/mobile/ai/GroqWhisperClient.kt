@@ -109,7 +109,8 @@ class GroqWhisperClient(private val prefs: SecurePrefs) {
 
     private fun fixCommonNexusMishears(raw: String): String =
         raw.replace(Regex("\\b(in excess|hey next us|hey lexus|heynexus|hi next us)\\b", RegexOption.IGNORE_CASE), "Hey Nexus")
-            .replace(Regex("\\bnext us\\b", RegexOption.IGNORE_CASE), "Nexus")
+            .replace(Regex("\\b(nx is|n x is)\\b", RegexOption.IGNORE_CASE), "Nexus")
+            .replace(Regex("\\b(next us|nx)\\b", RegexOption.IGNORE_CASE), "Nexus")
             .trim()
 
     private fun wrapPcmAsWav(pcm: ByteArray, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {

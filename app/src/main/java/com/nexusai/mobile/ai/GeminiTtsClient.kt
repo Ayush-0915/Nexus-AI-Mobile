@@ -3,6 +3,7 @@ package com.nexusai.mobile.ai
 import com.nexusai.mobile.core.SecurePrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,9 +27,171 @@ class GeminiTtsClient(private val prefs: SecurePrefs) {
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
+    @Volatile private var activeStreamCall: Call? = null
+
+    fun cancelActiveStream() {
+        activeStreamCall?.cancel()
+        activeStreamCall = null
+    }
+
     /**
-     * Splits a reply into short speakable chunks so the first sentence starts playing in ~1 s
-     * while subsequent chunks synthesize in parallel (no waiting for the whole answer).
+     * Streams Charon 24 kHz 16-bit PCM mono directly via Gemini `:streamGenerateContent?alt=sse`.
+     * First audio chunk typically arrives in ~0.5–1.0s instead of waiting for the full sentence.
+     */
+    suspend fun streamCharon(
+        text: String,
+        onFirstChunk: (model: String) -> Unit,
+        onPcmChunk: (ByteArray) -> Unit
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val apiKey = prefs.getApiKey("gemini")
+            require(apiKey.isNotEmpty()) {
+                "Add your Gemini API key in Settings → Google Gemini to enable the Charon voice."
+            }
+            val cleanText = text
+                .replace(Regex("[#*_`>]+"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(750)
+            require(cleanText.isNotEmpty()) { "Nothing to speak." }
+
+            val voiceName = prefs.geminiVoiceName.ifBlank { "Charon" }
+            var activeModel = prefs.geminiTtsModel
+
+            val first = streamTts(activeModel, apiKey, voiceName, cleanText, onFirstChunk, onPcmChunk)
+            if (first.code == 404) {
+                val discovered = discoverTtsModel(apiKey)
+                val candidates = buildList {
+                    if (discovered != null && discovered != activeModel) add(discovered)
+                    listOf("gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts")
+                        .filter { it != activeModel && it !in this }
+                        .forEach(::add)
+                }
+                for (candidate in candidates) {
+                    val retry = streamTts(candidate, apiKey, voiceName, cleanText, onFirstChunk, onPcmChunk)
+                    if (retry.totalBytes > 0) {
+                        prefs.geminiTtsModel = candidate
+                        return@runCatching retry.totalBytes
+                    }
+                    if (retry.code != 404) {
+                        error(retry.error ?: "Gemini TTS stream returned HTTP ${retry.code}.")
+                    }
+                }
+            }
+            if (first.totalBytes > 0) return@runCatching first.totalBytes
+            error(first.error ?: "Gemini TTS stream returned no audio.")
+        }
+    }
+
+    private data class StreamResp(val code: Int, val totalBytes: Int, val error: String?)
+
+    private fun streamTts(
+        model: String,
+        apiKey: String,
+        voiceName: String,
+        text: String,
+        onFirstChunk: (model: String) -> Unit,
+        onPcmChunk: (ByteArray) -> Unit
+    ): StreamResp {
+        val payload = JSONObject()
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", text))
+                    )
+                )
+            )
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("responseModalities", JSONArray().put("AUDIO"))
+                    .put(
+                        "speechConfig",
+                        JSONObject().put(
+                            "voiceConfig",
+                            JSONObject().put(
+                                "prebuiltVoiceConfig",
+                                JSONObject().put("voiceName", voiceName)
+                            )
+                        )
+                    )
+            )
+            .toString()
+
+        val req = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse")
+            .header("x-goog-api-key", apiKey)
+            .post(payload.toRequestBody(jsonType))
+            .build()
+
+        val call = http.newCall(req)
+        activeStreamCall = call
+        var totalBytes = 0
+        var notifiedFirst = false
+        var carryByte: Byte? = null
+
+        return try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val raw = resp.body?.string().orEmpty()
+                    val msg = runCatching {
+                        JSONObject(raw).optJSONObject("error")?.optString("message")
+                    }.getOrNull().orEmpty().take(160)
+                    return@use StreamResp(resp.code, 0, msg.ifBlank { "Gemini TTS HTTP ${resp.code}" })
+                }
+                val source = resp.body?.source()
+                    ?: return@use StreamResp(resp.code, 0, "Empty TTS stream body.")
+                while (!source.exhausted()) {
+                    if (call.isCanceled()) break
+                    val line = source.readUtf8Line()?.trim() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val data = line.removePrefix("data:").trim()
+                    if (data.isEmpty() || data == "[DONE]") continue
+                    val parts = runCatching {
+                        JSONObject(data).optJSONArray("candidates")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("content")
+                            ?.optJSONArray("parts")
+                    }.getOrNull() ?: continue
+                    for (i in 0 until parts.length()) {
+                        val b64 = parts.optJSONObject(i)
+                            ?.optJSONObject("inlineData")
+                            ?.optString("data", "")
+                            .orEmpty()
+                        if (b64.isEmpty()) continue
+                        var bytes = Base64.getDecoder().decode(b64)
+                        val prev = carryByte
+                        if (prev != null) {
+                            val merged = ByteArray(bytes.size + 1)
+                            merged[0] = prev
+                            System.arraycopy(bytes, 0, merged, 1, bytes.size)
+                            bytes = merged
+                            carryByte = null
+                        }
+                        if (bytes.size % 2 == 1) {
+                            carryByte = bytes[bytes.lastIndex]
+                            bytes = bytes.copyOf(bytes.size - 1)
+                        }
+                        if (bytes.isEmpty()) continue
+                        if (!notifiedFirst) {
+                            notifiedFirst = true
+                            onFirstChunk(model)
+                        }
+                        totalBytes += bytes.size
+                        onPcmChunk(bytes)
+                    }
+                }
+                StreamResp(resp.code, totalBytes, if (totalBytes > 0) null else "No streamed audio received.")
+            }
+        } finally {
+            if (activeStreamCall === call) activeStreamCall = null
+        }
+    }
+
+    /**
+     * Fallback chunk splitter (merges short openers like "Hey!" into sentence 1).
      */
     fun splitForFastTts(raw: String, maxChars: Int = 650): List<String> {
         val clean = raw
@@ -37,27 +200,25 @@ class GeminiTtsClient(private val prefs: SecurePrefs) {
             .trim()
             .take(maxChars)
         if (clean.isEmpty()) return emptyList()
-        if (clean.length <= 150) return listOf(clean)
+        if (clean.length <= 220) return listOf(clean)
 
         val sentences = clean.split(Regex("(?<=[.!?।])\\s+")).filter { it.isNotBlank() }
         if (sentences.size <= 1) return listOf(clean)
 
         val chunks = mutableListOf<String>()
-        // First chunk is kept short (just sentence 1, capped softly) for fastest time-to-first-audio
-        val first = sentences[0]
-        chunks.add(first)
-        var current = StringBuilder()
-        for (i in 1 until sentences.size) {
-            val s = sentences[i]
-            if (current.isNotEmpty() && current.length + s.length + 1 > 260) {
-                chunks.add(current.toString().trim())
-                current = StringBuilder()
+        var current = ""
+        for (s in sentences) {
+            if (current.isEmpty()) {
+                current = s
+            } else if ((chunks.isEmpty() && current.length < 28) || (current.length + s.length + 1 <= 260)) {
+                current = "$current $s"
+            } else {
+                chunks.add(current.trim())
+                current = s
                 if (chunks.size >= 3) break
             }
-            if (current.isNotEmpty()) current.append(' ')
-            current.append(s)
         }
-        if (current.isNotEmpty() && chunks.size < 4) chunks.add(current.toString().trim())
+        if (current.isNotEmpty() && chunks.size < 4) chunks.add(current.trim())
         return chunks
     }
 

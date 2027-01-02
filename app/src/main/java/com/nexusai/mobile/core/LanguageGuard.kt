@@ -80,7 +80,7 @@ object LanguageGuard {
             appendLine("CURRENT INDIAN TIME (IST, Asia/Kolkata): $istNow. Always use this exact time if asked.")
             appendLine(langRule)
             appendLine(addressRule)
-            appendLine("STYLE: Answer first, short plain sentences suitable for speaking aloud. No bloated markdown tables during voice replies. Be honest if you lack live data or device permission.")
+            appendLine("STYLE: Answer first in 1-2 short, natural spoken sentences unless asked for detail. No bloated markdown tables during voice replies. Be honest if you lack live data or device permission.")
         }
     }
 

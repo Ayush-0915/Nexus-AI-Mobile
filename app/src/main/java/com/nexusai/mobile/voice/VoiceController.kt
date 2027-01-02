@@ -335,6 +335,7 @@ class VoiceController(
         mainHandler.removeCallbacks(resumeRunnable)
         speakJob?.cancel()
         speakJob = null
+        geminiTts.cancelActiveStream()
         bargeInArmed = false
         bargeInHits = 0
         recordingGroq = false
@@ -677,15 +678,21 @@ class VoiceController(
             resumeIfHandsFree()
             return
         }
-        val chunks = geminiTts.splitForFastTts(text)
-        if (chunks.isEmpty()) {
+        val cleanText = text
+            .replace(Regex("[#*_`>]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(750)
+        if (cleanText.isEmpty()) {
             _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f) }
             resumeIfHandsFree(320L)
             return
         }
         speakJob?.cancel()
+        geminiTts.cancelActiveStream()
         lateinit var thisJob: Job
         thisJob = scope.launch {
+            val tStart = System.currentTimeMillis()
             _ui.update {
                 it.copy(
                     state = VoiceState.SPEAKING,
@@ -693,53 +700,77 @@ class VoiceController(
                     amplitude = 0.28f
                 )
             }
-            // Pipeline sentence synthesis: start chunk 0 immediately, prefetch next chunk while current plays
-            var currentDeferred = async(Dispatchers.IO) { geminiTts.synthesizeCharon(chunks[0]) }
             var playedAny = false
+            var firstChunkAtMs = 0L
+            var streamedBytes = 0
             try {
-                for (idx in chunks.indices) {
-                    val result = currentDeferred.await()
-                    if (speakJob !== thisJob) return@launch
-                    val nextDeferred = if (idx + 1 < chunks.size) {
-                        async(Dispatchers.IO) { geminiTts.synthesizeCharon(chunks[idx + 1]) }
-                    } else null
-
-                    val pcm = result.getOrNull()
-                    if (pcm == null) {
-                        val errMsg = result.exceptionOrNull()?.message ?: "unavailable"
-                        if (!playedAny) {
-                            _ui.update {
-                                it.copy(state = VoiceState.IDLE, amplitude = 0f, activeEngineLabel = "Charon TTS: $errMsg")
-                            }
-                        }
-                        break
-                    }
-
-                    if (!playedAny) {
+                // Primary ultra-low-latency path: stream 24 kHz PCM straight into AudioTrack via SSE
+                val streamRes = geminiTts.streamCharon(
+                    text = cleanText,
+                    onFirstChunk = {
                         playedAny = true
-                        _ui.update {
-                            it.copy(
+                        firstChunkAtMs = System.currentTimeMillis()
+                        val ttfb = (firstChunkAtMs - tStart) / 1000.0
+                        val label = String.format(java.util.Locale.US, "Charon · %.1fs", ttfb)
+                        _ui.update { state ->
+                            state.copy(
                                 state = VoiceState.SPEAKING,
-                                activeEngineLabel = if (conversationOpen) "Speaking · Charon (interrupt anytime)" else "Speaking · Charon",
+                                activeEngineLabel = if (conversationOpen) "$label (interrupt anytime)" else label,
                                 amplitude = 0.42f
                             )
                         }
                         if (conversationOpen) {
-                            speakStartedAtMs = System.currentTimeMillis()
+                            speakStartedAtMs = firstChunkAtMs
                             bargeInHits = 0
                             bargeInArmed = audioEngine.startCapture()
                             if (bargeInArmed) WakeWordService.pausedForCapture = true
                         }
+                    },
+                    onPcmChunk = { chunk ->
+                        if (speakJob === thisJob) {
+                            streamedBytes += chunk.size
+                            audioEngine.playPcm24k(chunk)
+                        }
                     }
+                )
+                if (speakJob !== thisJob) return@launch
 
-                    audioEngine.playPcm24k(pcm)
-                    val durationMs = (pcm.size * 1000L) / 48_000L
-                    kotlinx.coroutines.delay(durationMs.coerceIn(220L, 45_000L))
-                    if (nextDeferred == null) break
-                    currentDeferred = nextDeferred
+                if (playedAny && streamedBytes > 0) {
+                    val totalAudioMs = (streamedBytes * 1000L) / 48_000L
+                    val elapsedMs = System.currentTimeMillis() - firstChunkAtMs
+                    val remainMs = (totalAudioMs - elapsedMs + 120L).coerceIn(0L, 45_000L)
+                    if (remainMs > 0L) kotlinx.coroutines.delay(remainMs)
+                } else {
+                    // Fallback: non-streaming single call only if SSE returned no audio
+                    val errMsg = streamRes.exceptionOrNull()?.message.orEmpty()
+                    if (errMsg.contains("401") || errMsg.contains("403")) {
+                        _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f, activeEngineLabel = "Charon TTS: $errMsg") }
+                    } else {
+                        val firstChunkText = geminiTts.splitForFastTts(cleanText).firstOrNull() ?: cleanText
+                        val fallbackRes = geminiTts.synthesizeCharon(firstChunkText)
+                        if (speakJob !== thisJob) return@launch
+                        val pcm = fallbackRes.getOrNull()
+                        if (pcm == null) {
+                            val fErr = fallbackRes.exceptionOrNull()?.message ?: errMsg.ifBlank { "unavailable" }
+                            _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f, activeEngineLabel = "Charon TTS: $fErr") }
+                        } else {
+                            playedAny = true
+                            val ttfb = (System.currentTimeMillis() - tStart) / 1000.0
+                            _ui.update {
+                                it.copy(
+                                    state = VoiceState.SPEAKING,
+                                    activeEngineLabel = String.format(java.util.Locale.US, "Charon · %.1fs", ttfb),
+                                    amplitude = 0.42f
+                                )
+                            }
+                            audioEngine.playPcm24k(pcm)
+                            kotlinx.coroutines.delay(((pcm.size * 1000L) / 48_000L).coerceIn(220L, 45_000L))
+                        }
+                    }
                 }
             } finally {
                 if (speakJob === thisJob) {
+                    geminiTts.cancelActiveStream()
                     bargeInArmed = false
                     bargeInHits = 0
                     audioEngine.stopPlayback()
