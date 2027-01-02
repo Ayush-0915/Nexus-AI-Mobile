@@ -80,6 +80,8 @@ let state = {
   deepElapsed: CUES.deepen.end,
   turn: 0,
   wavePhase: 0,
+  handsFree: false,
+  quietRetries: 0,
 };
 
 let activeAudio = null;
@@ -404,13 +406,29 @@ async function requestCharonPcm(model, apiKey, text) {
   return { status: 200, error: null, pcm: bytes };
 }
 
+function resumeHandsFree(delayMs = 350) {
+  if (!state.handsFree || state.voiceState === "PAUSED") return;
+  setTimeout(() => {
+    if (!state.handsFree || state.voiceState === "LISTENING" || state.voiceState === "SPEAKING" || state.voiceState === "PAUSED") return;
+    if (getKey("groq").trim()) {
+      startGroqRecorder().catch(() => { state.handsFree = false; });
+    } else {
+      startWebSpeechTurn();
+    }
+  }, delayMs);
+}
+
 async function speak(text) {
-  if (!state.replies) return;
+  if (!state.replies) {
+    resumeHandsFree(350);
+    return;
+  }
   stopCharon();
 
   const geminiKey = getKey("gemini").trim();
   if (!geminiKey) {
     $("engineLabel").textContent = "ADD GEMINI KEY IN SETTINGS FOR CHARON VOICE";
+    resumeHandsFree(500);
     return;
   }
 
@@ -447,6 +465,7 @@ async function speak(text) {
 
     if (!out.pcm) {
       setVoiceState("IDLE", `CHARON TTS: ${out.error}`, 0);
+      resumeHandsFree(500);
       return;
     }
 
@@ -478,11 +497,13 @@ async function speak(text) {
       charonSource = null;
       charonAnalyser = null;
       charonData = null;
-      setVoiceState("IDLE", `READY · ${state.provider.toUpperCase()} + CHARON`, 0);
+      setVoiceState("IDLE", state.handsFree ? "HANDS-FREE · LISTENING NEXT" : `READY · ${state.provider.toUpperCase()} + CHARON`, 0);
+      resumeHandsFree(320);
     };
     charonSource.start();
   } catch (err) {
     setVoiceState("IDLE", `CHARON TTS ERROR: ${err.message}`, 0);
+    resumeHandsFree(500);
   }
 }
 
@@ -507,10 +528,11 @@ async function handleSubmit(raw, fromVoice = false) {
   const norm = text.toLowerCase().replace(/[^a-z\u0900-\u097F0-9 ]/g, "").trim();
 
   if (fromVoice && PAUSE_PHRASES.some((p) => norm === p || norm.startsWith(p + " "))) {
+    state.handsFree = false;
     playCue("dismiss");
     stopVoice();
     setVoiceState("PAUSED", "Paused locally", 0);
-    $("caption").textContent = "Paused locally. Say \"listen\" or tap Talk.";
+    $("caption").textContent = "Paused locally.";
     return;
   }
 
@@ -528,7 +550,7 @@ async function handleSubmit(raw, fromVoice = false) {
     playCue("done");
     $("caption").textContent = quick;
     setVoiceState("IDLE", "Offline utility (<5ms)", 0);
-    if (fromVoice) speak(quick);
+    if (fromVoice) await speak(quick);
     return;
   }
 
@@ -537,11 +559,12 @@ async function handleSubmit(raw, fromVoice = false) {
     addMsg("assistant", reply, state.provider);
     playCue("done");
     $("caption").textContent = reply;
-    speak(reply);
+    await speak(reply);
   } catch (err) {
     playCue("warning");
     $("caption").textContent = err.message;
     setVoiceState("ERROR", "Action needed", 0);
+    if (fromVoice) resumeHandsFree(900);
   }
 }
 
@@ -687,12 +710,20 @@ async function startGroqRecorder() {
     stopMicMeter();
     mediaRecorder = null;
 
-    if (blob.size < 1200) {
-      setVoiceState("IDLE", "Idle · Ready", 0);
+    if (blob.size < 1200 || !recHeardSpeech) {
+      if (state.handsFree && state.quietRetries < 5) {
+        state.quietRetries++;
+        setVoiceState("IDLE", "Hands-free · listening…", 0);
+        resumeHandsFree(220);
+      } else {
+        state.handsFree = false;
+        setVoiceState("IDLE", "Idle · Ready", 0);
+      }
       return;
     }
+    state.quietRetries = 0;
     setVoiceState("THINKING", "Groq Whisper transcribing…", 0.25);
-    $("caption").textContent = "Recognizing speech with Groq Whisper…";
+    $("caption").textContent = "Recognizing speech…";
     try {
       const heard = await transcribeWithGroqWhisper(blob);
       playCue("heard");
@@ -701,13 +732,15 @@ async function startGroqRecorder() {
       playCue("warning");
       $("caption").textContent = err.message;
       setVoiceState("ERROR", "Whisper error", 0);
+      if (/didn't catch/i.test(err.message)) resumeHandsFree(500);
+      else state.handsFree = false;
     }
   };
 
   mediaRecorder.start(100);
   playCue("listen");
-  setVoiceState("LISTENING", "GROQ WHISPER · LISTENING", 0.35);
-  $("caption").textContent = "Listening… (tap Talk when done or pause speaking)";
+  setVoiceState("LISTENING", "HANDS-FREE · GROQ WHISPER", 0.35);
+  $("caption").textContent = "Listening… (say \"wait\" or tap ⏸ to stop)";
 }
 
 function stopVoice() {
@@ -721,31 +754,10 @@ function stopVoice() {
   stopCharon();
 }
 
-function toggleTalk() {
-  if (state.voiceState === "LISTENING") {
-    if (mediaRecorder && mediaRecorder.state !== "inactive") {
-      mediaRecorder.stop();
-      return;
-    }
-    stopVoice();
-    setVoiceState("IDLE", "Idle · Ready", 0);
-    return;
-  }
-
-  stopCharon();
-
-  // Prefer Groq Whisper whenever a Groq API key is saved (fast, Hinglish-accurate, works everywhere!)
-  if (getKey("groq").trim()) {
-    startGroqRecorder().catch((err) => {
-      playCue("warning");
-      $("caption").textContent = `Mic error: ${err.message}`;
-      setVoiceState("ERROR", "Mic blocked", 0);
-    });
-    return;
-  }
-
+function startWebSpeechTurn() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
+    state.handsFree = false;
     playCue("warning");
     $("caption").textContent = "Add your Groq API key in Settings for voice recognition, or open http://localhost:4173 in Chrome.";
     setVoiceState("ERROR", "No Groq key / voice unavailable", 0);
@@ -764,7 +776,7 @@ function toggleTalk() {
     playCue("listen");
     startMicMeter();
     setVoiceState("LISTENING", `Listening (${recognition.lang})`, 0.35);
-    $("caption").textContent = "Listening in English, Hindi, or Hinglish…";
+    $("caption").textContent = "Listening… (say \"wait\" to pause)";
   };
 
   recognition.onresult = (e) => {
@@ -784,6 +796,10 @@ function toggleTalk() {
   recognition.onerror = (ev) => {
     stopMicMeter();
     const err = ev.error || "unknown";
+    if (err === "no-speech" && state.handsFree) {
+      resumeHandsFree(250);
+      return;
+    }
     const hints = {
       "not-allowed": "Microphone permission blocked — allow mic access in browser settings.",
       "service-not-allowed": "Voice service blocked in this embedded tab. Open http://localhost:4173 in Chrome/Edge.",
@@ -792,6 +808,7 @@ function toggleTalk() {
       "no-speech": "Didn't catch anything — tap Talk and speak clearly.",
     };
     if (err !== "aborted") {
+      state.handsFree = false;
       playCue("warning");
       $("caption").textContent = hints[err] || `Voice error: ${err}`;
       setVoiceState("ERROR", `Mic: ${err}`, 0);
@@ -808,16 +825,61 @@ function toggleTalk() {
       handleSubmit(lastTranscript, true);
       return;
     }
-    if (state.voiceState === "LISTENING") setVoiceState("IDLE", "Idle · Ready", 0);
+    if (state.handsFree && state.voiceState === "LISTENING") {
+      resumeHandsFree(250);
+    } else if (state.voiceState === "LISTENING") {
+      setVoiceState("IDLE", "Idle · Ready", 0);
+    }
   };
 
   try {
     recognition.start();
   } catch (err) {
+    state.handsFree = false;
     stopMicMeter();
     $("caption").textContent = `Could not start mic: ${err.message}`;
     setVoiceState("ERROR", "Mic start failed", 0);
   }
+}
+
+function toggleTalk() {
+  if (state.voiceState === "LISTENING") {
+    if (mediaRecorder && mediaRecorder.state === "recording") {
+      // If user already spoke, submit immediately; otherwise turn off hands-free cleanly
+      if (!recHeardSpeech) state.handsFree = false;
+      mediaRecorder.stop();
+      return;
+    }
+    state.handsFree = false;
+    stopVoice();
+    setVoiceState("IDLE", "Idle · Ready", 0);
+    return;
+  }
+
+  if (state.voiceState === "SPEAKING") {
+    stopCharon();
+    state.handsFree = true;
+    state.quietRetries = 0;
+    if (getKey("groq").trim()) startGroqRecorder().catch(() => {});
+    else startWebSpeechTurn();
+    return;
+  }
+
+  stopCharon();
+  state.handsFree = true;
+  state.quietRetries = 0;
+
+  if (getKey("groq").trim()) {
+    startGroqRecorder().catch((err) => {
+      state.handsFree = false;
+      playCue("warning");
+      $("caption").textContent = `Mic error: ${err.message}`;
+      setVoiceState("ERROR", "Mic blocked", 0);
+    });
+    return;
+  }
+
+  startWebSpeechTurn();
 }
 
 const nexusLogoImg = new Image();
@@ -1576,6 +1638,7 @@ $("keyBanner").onclick = () => { document.querySelector('.dock-btn[data-tab="set
 $("orbCanvas").onclick = toggleTalk;
 $("talkBtn").onclick = toggleTalk;
 $("pauseBtn").onclick = () => {
+  state.handsFree = false;
   stopVoice();
   playCue("dismiss");
   setVoiceState("PAUSED", "Paused locally", 0);

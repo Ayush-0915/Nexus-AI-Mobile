@@ -53,10 +53,12 @@ class VoiceController(
     private val groqWhisper = GroqWhisperClient(prefs)
 
     private val pcmBuffer = ByteArrayOutputStream()
+    @Volatile private var conversationOpen = false // stays true across turns until Pause / "wait" / Mic stop
     @Volatile private var recordingGroq = false
     @Volatile private var heardSpeechInClip = false
     @Volatile private var lastSpeechAtMs = 0L
     @Volatile private var recordStartedAtMs = 0L
+    @Volatile private var quietRetries = 0
 
     private val _ui = MutableStateFlow(
         VoiceUiState(voiceRepliesEnabled = prefs.voiceRepliesEnabled)
@@ -148,10 +150,24 @@ class VoiceController(
 
     fun toggleListening() {
         when (_ui.value.state) {
-            VoiceState.LISTENING -> stopListening()
+            VoiceState.LISTENING -> {
+                // If user already started talking, send now; otherwise end continuous conversation
+                if (recordingGroq && heardSpeechInClip) {
+                    finishGroqRecording()
+                } else {
+                    conversationOpen = false
+                    stopAll()
+                    _ui.update { it.copy(state = VoiceState.IDLE, activeEngineLabel = "Idle", amplitude = 0f) }
+                }
+            }
             VoiceState.SPEAKING -> interruptAndListen()
-            VoiceState.PAUSED, VoiceState.IDLE, VoiceState.ERROR -> startListening()
+            VoiceState.PAUSED, VoiceState.IDLE, VoiceState.ERROR -> {
+                conversationOpen = true
+                quietRetries = 0
+                startListening()
+            }
             VoiceState.THINKING -> {
+                conversationOpen = false
                 stopAll()
                 _ui.update { it.copy(state = VoiceState.IDLE, errorText = null) }
             }
@@ -159,6 +175,7 @@ class VoiceController(
     }
 
     fun pauseListening() {
+        conversationOpen = false
         stopAll()
         sfx.play(SoundFx.Cue.CLOSE)
         _ui.update {
@@ -216,10 +233,17 @@ class VoiceController(
             pcmBuffer.reset()
             copy
         }
-        if (pcmBytes.size < 6400) {
-            _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f, liveCaption = "") }
+        if (pcmBytes.size < 6400 || !heardSpeechInClip) {
+            if (conversationOpen && quietRetries < 4) {
+                quietRetries++
+                mainHandler.postDelayed({ if (conversationOpen) startGroqRecording() }, 250L)
+            } else {
+                conversationOpen = false
+                _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f, liveCaption = "") }
+            }
             return
         }
+        quietRetries = 0
         _ui.update {
             it.copy(
                 state = VoiceState.THINKING,
@@ -551,9 +575,19 @@ class VoiceController(
         }
     }
 
+    private fun resumeIfHandsFree() {
+        if (!conversationOpen) return
+        mainHandler.postDelayed({
+            if (conversationOpen && _ui.value.state != VoiceState.LISTENING && _ui.value.state != VoiceState.PAUSED) {
+                startListening()
+            }
+        }, 350L)
+    }
+
     private fun speak(text: String) {
         if (!prefs.voiceRepliesEnabled) {
             _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f) }
+            resumeIfHandsFree()
             return
         }
         // Strictly use Gemini Charon voice as requested (pairs with Groq/any fast brain)
@@ -566,6 +600,7 @@ class VoiceController(
                     activeEngineLabel = "${prefs.activeProviderId} (Add Gemini key for Charon voice)"
                 )
             }
+            resumeIfHandsFree()
             return
         }
         scope.launch {
@@ -585,6 +620,7 @@ class VoiceController(
                 _ui.update {
                     if (it.state == VoiceState.SPEAKING) it.copy(state = VoiceState.IDLE, amplitude = 0f) else it
                 }
+                resumeIfHandsFree()
             }.onFailure { err ->
                 _ui.update {
                     it.copy(
@@ -593,6 +629,7 @@ class VoiceController(
                         activeEngineLabel = "Charon TTS: ${err.message ?: "unavailable"}"
                     )
                 }
+                resumeIfHandsFree()
             }
         }
     }
