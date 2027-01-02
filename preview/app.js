@@ -85,6 +85,7 @@ let state = {
   turn: 0,
   wavePhase: 0,
   handsFree: false,
+  handsFreeTimer: null,
   quietRetries: 0,
 };
 
@@ -343,9 +344,17 @@ let charonSource = null;
 let charonAnalyser = null;
 let charonData = null;
 
+let charonSafetyTimer = null;
+
 function stopCharon() {
-  try { charonSource?.stop(); } catch {}
-  charonSource = null;
+  if (charonSafetyTimer) {
+    clearTimeout(charonSafetyTimer);
+    charonSafetyTimer = null;
+  }
+  if (charonSource) {
+    try { charonSource.onended = null; charonSource.stop(); } catch {}
+    charonSource = null;
+  }
   charonAnalyser = null;
   charonData = null;
   window.speechSynthesis?.cancel();
@@ -408,21 +417,41 @@ async function requestCharonPcm(model, apiKey, text) {
   return { status: 200, error: null, pcm: bytes };
 }
 
-function resumeHandsFree(delayMs = 350) {
+function clearHandsFreeTimer() {
+  if (state.handsFreeTimer) {
+    clearTimeout(state.handsFreeTimer);
+    state.handsFreeTimer = null;
+  }
+}
+
+function resumeHandsFree(delayMs = 400) {
   if (!state.handsFree || state.voiceState === "PAUSED") return;
-  setTimeout(() => {
+  clearHandsFreeTimer();
+  state.handsFreeTimer = setTimeout(() => {
+    state.handsFreeTimer = null;
     if (!state.handsFree || state.voiceState === "LISTENING" || state.voiceState === "SPEAKING" || state.voiceState === "PAUSED") return;
     if (getKey("groq").trim()) {
-      startGroqRecorder().catch(() => { state.handsFree = false; });
+      startGroqRecorder().catch((err) => {
+        const msg = String(err?.message || err);
+        if (/notallowed|permission|denied|unavailable/i.test(msg)) {
+          state.handsFree = false;
+          setVoiceState("ERROR", "Mic blocked — tap to retry", 0);
+          $("caption").textContent = `Mic error: ${msg}`;
+        } else {
+          // Transient busy/context issue — retry cleanly while hands-free stays armed
+          setVoiceState("IDLE", "Auto-mic retrying…", 0);
+          resumeHandsFree(900);
+        }
+      });
     } else {
       startWebSpeechTurn();
     }
   }, delayMs);
 }
 
-async function speak(text) {
+async function speak(text, allowResume = true) {
   if (!state.replies) {
-    resumeHandsFree(350);
+    if (allowResume) resumeHandsFree(380);
     return;
   }
   stopCharon();
@@ -430,12 +459,15 @@ async function speak(text) {
   const geminiKey = getKey("gemini").trim();
   if (!geminiKey) {
     $("engineLabel").textContent = "ADD GEMINI KEY IN SETTINGS FOR CHARON VOICE";
-    resumeHandsFree(500);
+    if (allowResume) resumeHandsFree(500);
     return;
   }
 
   const clean = text.replace(/[#*_`>]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 1200);
-  if (!clean) return;
+  if (!clean) {
+    if (allowResume) resumeHandsFree(380);
+    return;
+  }
 
   setVoiceState("SPEAKING", "Synthesizing Charon (Gemini)…", 0.25);
 
@@ -467,12 +499,12 @@ async function speak(text) {
 
     if (!out.pcm) {
       setVoiceState("IDLE", `CHARON TTS: ${out.error}`, 0);
-      resumeHandsFree(500);
+      if (allowResume) resumeHandsFree(500);
       return;
     }
 
     // Play raw 24 kHz 16-bit signed PCM mono via Web Audio API with live waveform reactivity
-    if (!charonAudioCtx) {
+    if (!charonAudioCtx || charonAudioCtx.state === "closed") {
       charonAudioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
     }
     if (charonAudioCtx.state === "suspended") await charonAudioCtx.resume();
@@ -494,18 +526,30 @@ async function speak(text) {
     charonSource.connect(charonAnalyser);
     charonAnalyser.connect(charonAudioCtx.destination);
 
-    setVoiceState("SPEAKING", `CHARON · ${ttsModel}`, 0.45);
-    charonSource.onended = () => {
+    let finished = false;
+    const finishSpeaking = () => {
+      if (finished) return;
+      finished = true;
+      if (charonSafetyTimer) {
+        clearTimeout(charonSafetyTimer);
+        charonSafetyTimer = null;
+      }
       charonSource = null;
       charonAnalyser = null;
       charonData = null;
-      setVoiceState("IDLE", state.handsFree ? "HANDS-FREE · LISTENING NEXT" : `READY · ${state.provider.toUpperCase()} + CHARON`, 0);
-      resumeHandsFree(320);
+      setVoiceState("IDLE", state.handsFree ? "AUTO-MIC · LISTENING NEXT" : `READY · ${state.provider.toUpperCase()} + CHARON`, 0);
+      if (allowResume) resumeHandsFree(400);
     };
+
+    setVoiceState("SPEAKING", `CHARON · ${ttsModel}`, 0.45);
+    charonSource.onended = finishSpeaking;
+    // Safety fallback in case a browser suspends/drops AudioBufferSourceNode.onended
+    const maxMs = Math.max(1500, Math.ceil(buffer.duration * 1000) + 2500);
+    charonSafetyTimer = setTimeout(finishSpeaking, maxMs);
     charonSource.start();
   } catch (err) {
     setVoiceState("IDLE", `CHARON TTS ERROR: ${err.message}`, 0);
-    resumeHandsFree(500);
+    if (allowResume) resumeHandsFree(500);
   }
 }
 
@@ -521,12 +565,16 @@ function setVoiceState(v, engineLabel, amp = state.amplitude) {
   $("hudStatus").textContent = `GROQ · CHARON · ${v}`;
   if (engineLabel) $("engineLabel").textContent = engineLabel.toUpperCase();
   $("talkBtn").classList.toggle("listening", v === "LISTENING");
+  $("talkBtn").classList.toggle("hands-free", state.handsFree);
   if ($("edgeGlow")) $("edgeGlow").classList.toggle("active", ["LISTENING", "THINKING", "SPEAKING"].includes(v));
 }
 
 async function handleSubmit(raw, fromVoice = false) {
   const text = raw.trim();
-  if (!text) return;
+  if (!text) {
+    if (fromVoice || state.handsFree) resumeHandsFree(380);
+    return;
+  }
   const norm = text.toLowerCase().replace(/[^a-z\u0900-\u097F0-9 ]/g, "").trim();
 
   if (fromVoice && PAUSE_PHRASES.some((p) => norm === p || norm.startsWith(p + " "))) {
@@ -546,13 +594,14 @@ async function handleSubmit(raw, fromVoice = false) {
   setVoiceState("THINKING", "Thinking…", 0.28);
   addMsg("user", text, state.provider);
 
+  const shouldResume = fromVoice || state.handsFree;
   const quick = tryQuickUtility(text);
   if (quick) {
     addMsg("assistant", quick, "offline");
     playCue("done");
     $("caption").textContent = quick;
-    setVoiceState("IDLE", "Offline utility (<5ms)", 0);
-    if (fromVoice) await speak(quick);
+    setVoiceState("IDLE", shouldResume ? "AUTO-MIC · OFFLINE UTILITY" : "Offline utility (<5ms)", 0);
+    if (shouldResume) await speak(quick, true);
     return;
   }
 
@@ -561,12 +610,14 @@ async function handleSubmit(raw, fromVoice = false) {
     addMsg("assistant", reply, state.provider);
     playCue("done");
     $("caption").textContent = reply;
-    await speak(reply);
+    await speak(reply, shouldResume);
   } catch (err) {
     playCue("warning");
     $("caption").textContent = err.message;
+    const isAuthErr = /\(401\)|\(403\)|no api key/i.test(err.message);
+    if (isAuthErr) state.handsFree = false;
     setVoiceState("ERROR", "Action needed", 0);
-    if (fromVoice) resumeHandsFree(900);
+    if (shouldResume && !isAuthErr) resumeHandsFree(900);
   }
 }
 
@@ -606,10 +657,33 @@ async function startMicMeter() {
 let mediaRecorder = null;
 let recChunks = [];
 let recStream = null;
+let recAudioCtx = null;
+let recSource = null;
 let recHeardSpeech = false;
 let recLastSpeechAt = 0;
 let recStartedAt = 0;
 let recMime = "audio/webm";
+
+function releaseRecStream() {
+  if (recSource) {
+    try { recSource.disconnect(); } catch {}
+    recSource = null;
+  }
+  if (recStream) {
+    recStream.getTracks().forEach((t) => t.stop());
+    recStream = null;
+  }
+  if (recAudioCtx) {
+    recAudioCtx.close().catch(() => {});
+    recAudioCtx = null;
+  }
+  analyser = null;
+  micData = null;
+}
+
+function isLiveStream(s) {
+  return Boolean(s && s.getAudioTracks().some((t) => t.readyState === "live" && t.enabled));
+}
 
 const WHISPER_HALLUCINATIONS = new Set([
   "thank you", "thank you for watching", "thanks for watching",
@@ -681,7 +755,26 @@ async function startGroqRecorder() {
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
     throw new Error("Microphone recording unavailable in this browser.");
   }
-  recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  clearHandsFreeTimer();
+  // Reuse the open mic stream & AudioContext across hands-free turns so browsers never block re-entry after await/setTimeout
+  if (!isLiveStream(recStream)) {
+    releaseRecStream();
+    recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  }
+  if (!recAudioCtx || recAudioCtx.state === "closed") {
+    recAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  if (recAudioCtx.state === "suspended") {
+    await recAudioCtx.resume().catch(() => {});
+  }
+  if (!recSource || !analyser) {
+    recSource = recAudioCtx.createMediaStreamSource(recStream);
+    analyser = recAudioCtx.createAnalyser();
+    analyser.fftSize = 256;
+    recSource.connect(analyser);
+    micData = new Uint8Array(analyser.frequencyBinCount);
+  }
+
   recMime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
     ? "audio/webm;codecs=opus"
     : MediaRecorder.isTypeSupported("audio/webm")
@@ -694,35 +787,34 @@ async function startGroqRecorder() {
   recStartedAt = performance.now();
   recLastSpeechAt = recStartedAt;
 
-  // Wire live waveform analyser straight to the recording stream
-  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-  const src = audioCtx.createMediaStreamSource(recStream);
-  analyser = audioCtx.createAnalyser();
-  analyser.fftSize = 256;
-  src.connect(analyser);
-  micData = new Uint8Array(analyser.frequencyBinCount);
+  // Stop any previous recorder instance safely before creating a fresh one
+  if (mediaRecorder && mediaRecorder.state !== "inactive") {
+    try { mediaRecorder.onstop = null; mediaRecorder.stop(); } catch {}
+  }
 
-  mediaRecorder = recMime ? new MediaRecorder(recStream, { mimeType: recMime }) : new MediaRecorder(recStream);
-  mediaRecorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) recChunks.push(ev.data); };
-  mediaRecorder.onstop = async () => {
+  const recorder = recMime ? new MediaRecorder(recStream, { mimeType: recMime }) : new MediaRecorder(recStream);
+  mediaRecorder = recorder;
+  recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) recChunks.push(ev.data); };
+  recorder.onstop = async () => {
     const type = recMime || "audio/webm";
     const blob = new Blob(recChunks, { type });
     recChunks = [];
-    if (recStream) { recStream.getTracks().forEach((t) => t.stop()); recStream = null; }
-    stopMicMeter();
-    mediaRecorder = null;
+    if (mediaRecorder === recorder) mediaRecorder = null;
 
-    if (blob.size < 1200 || !recHeardSpeech) {
-      if (state.handsFree && state.quietRetries < 5) {
-        state.quietRetries++;
-        setVoiceState("IDLE", "Hands-free · listening…", 0);
-        resumeHandsFree(220);
-      } else {
-        state.handsFree = false;
-        setVoiceState("IDLE", "Idle · Ready", 0);
-      }
+    // Release hardware mic immediately if hands-free was turned off by user
+    if (!state.handsFree) {
+      releaseRecStream();
+      setVoiceState("IDLE", "Idle · Ready", 0);
       return;
     }
+
+    if (blob.size < 1000 || !recHeardSpeech) {
+      // Keep auto-mic cycling smoothly while hands-free is armed (no premature drop-out!)
+      setVoiceState("IDLE", "AUTO-MIC · LISTENING…", 0);
+      resumeHandsFree(180);
+      return;
+    }
+
     state.quietRetries = 0;
     setVoiceState("THINKING", "Groq Whisper transcribing…", 0.25);
     $("caption").textContent = "Recognizing speech…";
@@ -733,23 +825,32 @@ async function startGroqRecorder() {
     } catch (err) {
       playCue("warning");
       $("caption").textContent = err.message;
-      setVoiceState("ERROR", "Whisper error", 0);
-      if (/didn't catch/i.test(err.message)) resumeHandsFree(500);
-      else state.handsFree = false;
+      const fatalAuth = /add your groq|401|403|invalid.*key/i.test(err.message);
+      if (fatalAuth) {
+        state.handsFree = false;
+        releaseRecStream();
+        setVoiceState("ERROR", "Whisper auth error", 0);
+      } else {
+        setVoiceState("ERROR", "Whisper retry…", 0);
+        resumeHandsFree(600);
+      }
     }
   };
 
-  mediaRecorder.start(100);
+  recorder.start(100);
   playCue("listen");
-  setVoiceState("LISTENING", "HANDS-FREE · GROQ WHISPER", 0.35);
+  setVoiceState("LISTENING", "AUTO-MIC · GROQ WHISPER", 0.35);
   $("caption").textContent = "Listening… (say \"wait\" or tap ⏸ to stop)";
 }
 
 function stopVoice() {
+  clearHandsFreeTimer();
   if (mediaRecorder && mediaRecorder.state !== "inactive") {
-    try { mediaRecorder.stop(); } catch {}
-    mediaRecorder = null;
+    try { mediaRecorder.onstop = null; mediaRecorder.stop(); } catch {}
   }
+  mediaRecorder = null;
+  recChunks = [];
+  releaseRecStream();
   try { recognition?.stop(); } catch {}
   recognition = null;
   stopMicMeter();
@@ -845,9 +946,10 @@ function startWebSpeechTurn() {
 }
 
 function toggleTalk() {
+  clearHandsFreeTimer();
   if (state.voiceState === "LISTENING") {
     if (mediaRecorder && mediaRecorder.state === "recording") {
-      // If user already spoke, submit immediately; otherwise turn off hands-free cleanly
+      // If user already spoke, submit immediately (keeping auto-mic on for the next turn); otherwise turn off cleanly
       if (!recHeardSpeech) state.handsFree = false;
       mediaRecorder.stop();
       return;
@@ -862,7 +964,7 @@ function toggleTalk() {
     stopCharon();
     state.handsFree = true;
     state.quietRetries = 0;
-    if (getKey("groq").trim()) startGroqRecorder().catch(() => {});
+    if (getKey("groq").trim()) startGroqRecorder().catch(() => resumeHandsFree(500));
     else startWebSpeechTurn();
     return;
   }
@@ -874,6 +976,7 @@ function toggleTalk() {
   if (getKey("groq").trim()) {
     startGroqRecorder().catch((err) => {
       state.handsFree = false;
+      releaseRecStream();
       playCue("warning");
       $("caption").textContent = `Mic error: ${err.message}`;
       setVoiceState("ERROR", "Mic blocked", 0);
@@ -1320,13 +1423,13 @@ function drawOrb(ts) {
       sum += v * v;
     }
     state.amplitude = Math.min(1, Math.sqrt(sum / micData.length) * 4.5);
-    // Auto-stop Groq Whisper recording after ~1.35s of silence once speech was detected
+    // Auto-stop Groq Whisper recording after ~1.5s of silence once speech was detected
     if (mediaRecorder && mediaRecorder.state === "recording") {
       const now = performance.now();
-      if (state.amplitude > 0.16) {
+      if (state.amplitude > 0.09) {
         recHeardSpeech = true;
         recLastSpeechAt = now;
-      } else if (recHeardSpeech && now - recLastSpeechAt > 1600 && now - recStartedAt > 1200) {
+      } else if (recHeardSpeech && now - recLastSpeechAt > 1500 && now - recStartedAt > 1100) {
         mediaRecorder.stop();
       } else if (now - recStartedAt > 18000) {
         mediaRecorder.stop();
@@ -1672,7 +1775,6 @@ $("saveKeyBtn").onclick = () => {
   store.set(`nexus.key.${state.provider}`, $("apiKeyInput").value.trim());
   store.set(`nexus.model.${state.provider}`, $("modelInput").value.trim());
   if (state.provider === "custom") store.set("nexus.customUrl", $("customUrlInput").value.trim());
-  if (state.provider === "gemini" && $("charonKeyInput")) $("charonKeyInput").value = $("apiKeyInput").value.trim();
   $("keyBanner").classList.toggle("hidden", hasAnyKey());
   $("savedMsg").textContent = `Saved ${state.provider} locally.`;
   playCue("done");

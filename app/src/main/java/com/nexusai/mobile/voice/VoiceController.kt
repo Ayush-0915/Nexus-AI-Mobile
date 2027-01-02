@@ -60,6 +60,17 @@ class VoiceController(
     @Volatile private var recordStartedAtMs = 0L
     @Volatile private var quietRetries = 0
 
+    private val resumeRunnable = Runnable {
+        if (conversationOpen &&
+            _ui.value.state != VoiceState.LISTENING &&
+            _ui.value.state != VoiceState.SPEAKING &&
+            _ui.value.state != VoiceState.THINKING &&
+            _ui.value.state != VoiceState.PAUSED
+        ) {
+            startListening()
+        }
+    }
+
     private val _ui = MutableStateFlow(
         VoiceUiState(voiceRepliesEnabled = prefs.voiceRepliesEnabled)
     )
@@ -88,10 +99,10 @@ class VoiceController(
             _ui.update { it.copy(amplitude = level) }
             if (recordingGroq && !fromAssistant) {
                 val now = System.currentTimeMillis()
-                if (level > 0.16f) {
+                if (level > 0.10f) {
                     heardSpeechInClip = true
                     lastSpeechAtMs = now
-                } else if (heardSpeechInClip && now - lastSpeechAtMs > 1600L && now - recordStartedAtMs > 1200L) {
+                } else if (heardSpeechInClip && now - lastSpeechAtMs > 1500L && now - recordStartedAtMs > 1100L) {
                     mainHandler.post { finishGroqRecording() }
                 } else if (now - recordStartedAtMs > 18_000L) {
                     mainHandler.post { finishGroqRecording() }
@@ -120,11 +131,13 @@ class VoiceController(
                                 it.copy(state = VoiceState.IDLE, amplitude = 0f)
                             } else it
                         }
+                        resumeIfHandsFree()
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
                         _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f) }
+                        resumeIfHandsFree()
                     }
                 })
             }
@@ -176,6 +189,7 @@ class VoiceController(
 
     fun pauseListening() {
         conversationOpen = false
+        mainHandler.removeCallbacks(resumeRunnable)
         stopAll()
         sfx.play(SoundFx.Cue.CLOSE)
         _ui.update {
@@ -233,12 +247,13 @@ class VoiceController(
             pcmBuffer.reset()
             copy
         }
-        if (pcmBytes.size < 6400 || !heardSpeechInClip) {
-            if (conversationOpen && quietRetries < 4) {
+        if (pcmBytes.size < 4800 || !heardSpeechInClip) {
+            // Keep continuous auto-mic cycling smoothly until Pause / "wait" / Mic stop
+            if (conversationOpen) {
                 quietRetries++
-                mainHandler.postDelayed({ if (conversationOpen) startGroqRecording() }, 250L)
+                _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f, activeEngineLabel = "Auto-mic · Listening…") }
+                resumeIfHandsFree(200L)
             } else {
-                conversationOpen = false
                 _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f, liveCaption = "") }
             }
             return
@@ -256,19 +271,25 @@ class VoiceController(
             result.onSuccess { heard ->
                 if (!LanguageGuard.isAllowedScript(heard)) {
                     _ui.update { it.copy(state = VoiceState.IDLE, errorText = "Ignored noisy clip outside English/Hindi.") }
+                    resumeIfHandsFree(450L)
                     return@onSuccess
                 }
                 sfx.play(SoundFx.Cue.HEARD)
                 submitText(heard, fromVoice = true)
             }.onFailure { err ->
+                val msg = err.message ?: "Voice recognition failed."
+                val fatalAuth = msg.contains("API key", ignoreCase = true) ||
+                    msg.contains("401") || msg.contains("403")
+                if (fatalAuth) conversationOpen = false
                 sfx.play(SoundFx.Cue.WARN)
                 _ui.update {
                     it.copy(
                         state = VoiceState.ERROR,
                         amplitude = 0f,
-                        errorText = err.message ?: "Voice recognition failed."
+                        errorText = msg
                     )
                 }
+                if (!fatalAuth) resumeIfHandsFree(600L)
             }
         }
     }
@@ -288,6 +309,7 @@ class VoiceController(
     }
 
     fun stopAll() {
+        mainHandler.removeCallbacks(resumeRunnable)
         recordingGroq = false
         audioEngine.release()
         geminiLive?.close()
@@ -299,6 +321,8 @@ class VoiceController(
     }
 
     private fun interruptAndListen() {
+        conversationOpen = true
+        quietRetries = 0
         audioEngine.stopPlayback()
         mainHandler.post { runCatching { tts?.stop() } }
         startListening()
@@ -448,13 +472,21 @@ class VoiceController(
                 }
 
                 override fun onError(error: Int) {
+                    val isRetryable = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                        error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
                     _ui.update {
                         it.copy(
                             state = VoiceState.IDLE,
                             amplitude = 0f,
-                            errorText = if (error == SpeechRecognizer.ERROR_NO_MATCH) null
+                            errorText = if (isRetryable) null
                             else "Mic error ($error). Tap Talk to retry."
                         )
+                    }
+                    if (isRetryable && conversationOpen) {
+                        resumeIfHandsFree(300L)
+                    } else if (!isRetryable) {
+                        conversationOpen = false
                     }
                 }
 
@@ -466,10 +498,12 @@ class VoiceController(
                         .orEmpty()
                     if (heard.isEmpty()) {
                         _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f) }
+                        resumeIfHandsFree(300L)
                         return
                     }
                     if (!LanguageGuard.isAllowedScript(heard)) {
                         _ui.update { it.copy(state = VoiceState.IDLE, errorText = "Ignored noisy clip outside English/Hindi.") }
+                        resumeIfHandsFree(450L)
                         return
                     }
                     sfx.play(SoundFx.Cue.HEARD)
@@ -508,10 +542,14 @@ class VoiceController(
             return
         }
         if (fromVoice && _ui.value.state == VoiceState.PAUSED && LanguageGuard.isWakeCommand(text)) {
+            conversationOpen = true
+            quietRetries = 0
             sfx.play(SoundFx.Cue.WAKE)
             startListening()
             return
         }
+
+        val shouldResume = fromVoice || conversationOpen
 
         scope.launch {
             val isDeep = text.length > 140 || text.contains("explain", true) || text.contains("debug", true)
@@ -533,15 +571,16 @@ class VoiceController(
                 chatStore.append(MessageRole.ASSISTANT, quick, "offline", prefs.languageMode.id, fromVoice)
                 onChatUpdated()
                 sfx.play(SoundFx.Cue.DONE)
+                val willSpeak = prefs.voiceRepliesEnabled && shouldResume
                 _ui.update {
                     it.copy(
-                        state = if (prefs.voiceRepliesEnabled && fromVoice) VoiceState.SPEAKING else VoiceState.IDLE,
+                        state = if (willSpeak) VoiceState.SPEAKING else VoiceState.IDLE,
                         assistantCaption = quick,
-                        activeEngineLabel = "Offline utility",
+                        activeEngineLabel = if (shouldResume) "Offline utility · Auto-mic" else "Offline utility",
                         isDeepReasoning = false
                     )
                 }
-                if (prefs.voiceRepliesEnabled && fromVoice) speak(quick)
+                if (willSpeak) speak(quick) else if (shouldResume) resumeIfHandsFree(400L)
                 return@launch
             }
 
@@ -552,18 +591,22 @@ class VoiceController(
                 chatStore.append(MessageRole.ASSISTANT, reply, prefs.activeProviderId, prefs.languageMode.id, fromVoice)
                 onChatUpdated()
                 sfx.play(SoundFx.Cue.DONE)
+                val willSpeak = prefs.voiceRepliesEnabled
                 _ui.update {
                     it.copy(
-                        state = if (prefs.voiceRepliesEnabled) VoiceState.SPEAKING else VoiceState.IDLE,
+                        state = if (willSpeak) VoiceState.SPEAKING else VoiceState.IDLE,
                         assistantCaption = reply,
                         activeEngineLabel = prefs.activeProviderId,
                         isDeepReasoning = false
                     )
                 }
-                if (prefs.voiceRepliesEnabled) speak(reply)
+                if (willSpeak) speak(reply) else if (shouldResume) resumeIfHandsFree(400L)
             }.onFailure { err ->
                 sfx.play(SoundFx.Cue.ERROR)
                 val msg = err.message ?: "Request failed."
+                val fatalAuth = msg.contains("API key", ignoreCase = true) ||
+                    msg.contains("401") || msg.contains("403")
+                if (fatalAuth) conversationOpen = false
                 _ui.update {
                     it.copy(
                         state = VoiceState.ERROR,
@@ -571,17 +614,15 @@ class VoiceController(
                         isDeepReasoning = false
                     )
                 }
+                if (shouldResume && !fatalAuth) resumeIfHandsFree(900L)
             }
         }
     }
 
-    private fun resumeIfHandsFree() {
+    private fun resumeIfHandsFree(delayMs: Long = 400L) {
         if (!conversationOpen) return
-        mainHandler.postDelayed({
-            if (conversationOpen && _ui.value.state != VoiceState.LISTENING && _ui.value.state != VoiceState.PAUSED) {
-                startListening()
-            }
-        }, 350L)
+        mainHandler.removeCallbacks(resumeRunnable)
+        mainHandler.postDelayed(resumeRunnable, delayMs)
     }
 
     private fun speak(text: String) {
@@ -617,10 +658,11 @@ class VoiceController(
                 // Estimate playback duration for 24 kHz 16-bit mono (48,000 bytes/sec)
                 val durationMs = (pcm24k.size * 1000L) / 48_000L
                 kotlinx.coroutines.delay(durationMs.coerceIn(300L, 60_000L))
+                audioEngine.stopPlayback()
                 _ui.update {
-                    if (it.state == VoiceState.SPEAKING) it.copy(state = VoiceState.IDLE, amplitude = 0f) else it
+                    if (it.state == VoiceState.SPEAKING) it.copy(state = VoiceState.IDLE, amplitude = 0f, activeEngineLabel = if (conversationOpen) "Auto-mic · Listening next" else "Idle") else it
                 }
-                resumeIfHandsFree()
+                resumeIfHandsFree(400L)
             }.onFailure { err ->
                 _ui.update {
                     it.copy(
@@ -629,12 +671,14 @@ class VoiceController(
                         activeEngineLabel = "Charon TTS: ${err.message ?: "unavailable"}"
                     )
                 }
-                resumeIfHandsFree()
+                resumeIfHandsFree(500L)
             }
         }
     }
 
     fun release() {
+        conversationOpen = false
+        mainHandler.removeCallbacks(resumeRunnable)
         stopAll()
         tts?.shutdown()
     }

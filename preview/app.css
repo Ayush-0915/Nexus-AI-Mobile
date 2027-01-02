@@ -499,9 +499,17 @@ code {
   box-shadow: 0 0 28px color-mix(in srgb, var(--core) 60%, transparent);
 }
 
+.circle-lg.hands-free {
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 42%, transparent),
+    0 0 30px color-mix(in srgb, var(--core) 70%, transparent);
+}
+
 .circle-lg.listening {
   transform: scale(1.06);
-  box-shadow: 0 0 38px color-mix(in srgb, var(--accent) 85%, transparent);
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--accent) 55%, transparent),
+    0 0 38px color-mix(in srgb, var(--accent) 85%, transparent);
 }
 
 .input-bar { display: flex; align-items: center; gap: 7px; }
