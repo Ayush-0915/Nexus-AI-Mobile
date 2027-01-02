@@ -20,11 +20,46 @@ import java.util.concurrent.TimeUnit
 class GeminiTtsClient(private val prefs: SecurePrefs) {
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    /**
+     * Splits a reply into short speakable chunks so the first sentence starts playing in ~1 s
+     * while subsequent chunks synthesize in parallel (no waiting for the whole answer).
+     */
+    fun splitForFastTts(raw: String, maxChars: Int = 650): List<String> {
+        val clean = raw
+            .replace(Regex("[#*_`>]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(maxChars)
+        if (clean.isEmpty()) return emptyList()
+        if (clean.length <= 150) return listOf(clean)
+
+        val sentences = clean.split(Regex("(?<=[.!?।])\\s+")).filter { it.isNotBlank() }
+        if (sentences.size <= 1) return listOf(clean)
+
+        val chunks = mutableListOf<String>()
+        // First chunk is kept short (just sentence 1, capped softly) for fastest time-to-first-audio
+        val first = sentences[0]
+        chunks.add(first)
+        var current = StringBuilder()
+        for (i in 1 until sentences.size) {
+            val s = sentences[i]
+            if (current.isNotEmpty() && current.length + s.length + 1 > 260) {
+                chunks.add(current.toString().trim())
+                current = StringBuilder()
+                if (chunks.size >= 3) break
+            }
+            if (current.isNotEmpty()) current.append(' ')
+            current.append(s)
+        }
+        if (current.isNotEmpty() && chunks.size < 4) chunks.add(current.toString().trim())
+        return chunks
+    }
 
     suspend fun synthesizeCharon(text: String): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {

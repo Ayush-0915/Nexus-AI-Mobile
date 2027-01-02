@@ -347,6 +347,7 @@ let charonData = null;
 let charonSafetyTimer = null;
 
 function stopCharon() {
+  charonRunId++;
   if (charonSafetyTimer) {
     clearTimeout(charonSafetyTimer);
     charonSafetyTimer = null;
@@ -449,9 +450,90 @@ function resumeHandsFree(delayMs = 400) {
   }, delayMs);
 }
 
+let charonRunId = 0;
+
+function splitForFastTts(raw, maxChars = 650) {
+  const clean = raw.replace(/[#*_`>]+/g, " ").replace(/\s+/g, " ").trim().slice(0, maxChars);
+  if (!clean) return [];
+  if (clean.length <= 150) return [clean];
+  const sentences = clean.split(/(?<=[.!?।])\s+/).filter(Boolean);
+  if (sentences.length <= 1) return [clean];
+  const chunks = [sentences[0]];
+  let cur = "";
+  for (let i = 1; i < sentences.length; i++) {
+    const s = sentences[i];
+    if (cur && cur.length + s.length + 1 > 260) {
+      chunks.push(cur.trim());
+      cur = "";
+      if (chunks.length >= 3) break;
+    }
+    cur = cur ? `${cur} ${s}` : s;
+  }
+  if (cur && chunks.length < 4) chunks.push(cur.trim());
+  return chunks;
+}
+
+async function fetchCharonChunk(text, geminiKey) {
+  let ttsModel = store.get("nexus.geminiTtsModel", "gemini-2.5-flash-preview-tts");
+  let out = await requestCharonPcm(ttsModel, geminiKey, text);
+  if (out.status === 404) {
+    const discovered = await discoverGeminiTtsModel(geminiKey).catch(() => null);
+    const candidates = [];
+    if (discovered && discovered !== ttsModel) candidates.push(discovered);
+    for (const f of ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"]) {
+      if (f !== ttsModel && !candidates.includes(f)) candidates.push(f);
+    }
+    for (const cand of candidates) {
+      const retry = await requestCharonPcm(cand, geminiKey, text);
+      if (retry.pcm) {
+        ttsModel = cand;
+        store.set("nexus.geminiTtsModel", cand);
+        out = retry;
+        break;
+      }
+      if (retry.status !== 404) {
+        out = retry;
+        break;
+      }
+    }
+  }
+  return { ...out, ttsModel };
+}
+
+function playPcmBuffer(pcm) {
+  return new Promise((resolve) => {
+    const sampleCount = Math.floor(pcm.byteLength / 2);
+    const buffer = charonAudioCtx.createBuffer(1, sampleCount, 24000);
+    const channel = buffer.getChannelData(0);
+    const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    for (let i = 0; i < sampleCount; i++) channel[i] = view.getInt16(i * 2, true) / 32768;
+
+    charonAnalyser = charonAudioCtx.createAnalyser();
+    charonAnalyser.fftSize = 256;
+    charonData = new Uint8Array(charonAnalyser.frequencyBinCount);
+
+    charonSource = charonAudioCtx.createBufferSource();
+    charonSource.buffer = buffer;
+    charonSource.connect(charonAnalyser);
+    charonAnalyser.connect(charonAudioCtx.destination);
+
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (charonSafetyTimer) { clearTimeout(charonSafetyTimer); charonSafetyTimer = null; }
+      resolve();
+    };
+    charonSource.onended = finish;
+    charonSafetyTimer = setTimeout(finish, Math.max(1200, Math.ceil(buffer.duration * 1000) + 1800));
+    charonSource.start();
+  });
+}
+
 async function speak(text, allowResume = true) {
+  const runId = ++charonRunId;
   if (!state.replies) {
-    if (allowResume) resumeHandsFree(380);
+    if (allowResume) resumeHandsFree(320);
     return;
   }
   stopCharon();
@@ -463,93 +545,56 @@ async function speak(text, allowResume = true) {
     return;
   }
 
-  const clean = text.replace(/[#*_`>]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 1200);
-  if (!clean) {
-    if (allowResume) resumeHandsFree(380);
+  const chunks = splitForFastTts(text);
+  if (!chunks.length) {
+    if (allowResume) resumeHandsFree(320);
     return;
   }
 
-  setVoiceState("SPEAKING", "Synthesizing Charon (Gemini)…", 0.25);
+  setVoiceState("SPEAKING", "Charon · Starting voice…", 0.25);
 
   try {
-    let ttsModel = store.get("nexus.geminiTtsModel", "gemini-2.5-flash-preview-tts");
-    let out = await requestCharonPcm(ttsModel, geminiKey, clean);
-
-    if (out.status === 404) {
-      const discovered = await discoverGeminiTtsModel(geminiKey).catch(() => null);
-      const candidates = [];
-      if (discovered && discovered !== ttsModel) candidates.push(discovered);
-      for (const f of ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"]) {
-        if (f !== ttsModel && !candidates.includes(f)) candidates.push(f);
-      }
-      for (const cand of candidates) {
-        const retry = await requestCharonPcm(cand, geminiKey, clean);
-        if (retry.pcm) {
-          ttsModel = cand;
-          store.set("nexus.geminiTtsModel", cand);
-          out = retry;
-          break;
-        }
-        if (retry.status !== 404) {
-          out = retry;
-          break;
-        }
-      }
-    }
-
-    if (!out.pcm) {
-      setVoiceState("IDLE", `CHARON TTS: ${out.error}`, 0);
-      if (allowResume) resumeHandsFree(500);
-      return;
-    }
-
-    // Play raw 24 kHz 16-bit signed PCM mono via Web Audio API with live waveform reactivity
+    // Keep AudioContext warm & unlocked
     if (!charonAudioCtx || charonAudioCtx.state === "closed") {
       charonAudioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
     }
     if (charonAudioCtx.state === "suspended") await charonAudioCtx.resume();
 
-    const sampleCount = Math.floor(out.pcm.byteLength / 2);
-    const buffer = charonAudioCtx.createBuffer(1, sampleCount, 24000);
-    const channel = buffer.getChannelData(0);
-    const view = new DataView(out.pcm.buffer, out.pcm.byteOffset, out.pcm.byteLength);
-    for (let i = 0; i < sampleCount; i++) {
-      channel[i] = view.getInt16(i * 2, true) / 32768;
+    // Parallel sentence pipelining: fetch chunk 0 immediately, prefetch chunk 1+ while playing
+    let curPromise = fetchCharonChunk(chunks[0], geminiKey);
+    let playedAny = false;
+
+    for (let i = 0; i < chunks.length; i++) {
+      const out = await curPromise;
+      if (runId !== charonRunId) return;
+      const nextPromise = i + 1 < chunks.length ? fetchCharonChunk(chunks[i + 1], geminiKey) : null;
+
+      if (!out.pcm) {
+        if (!playedAny) {
+          setVoiceState("IDLE", `CHARON TTS: ${out.error}`, 0);
+          if (allowResume) resumeHandsFree(450);
+          return;
+        }
+        break;
+      }
+
+      playedAny = true;
+      setVoiceState("SPEAKING", `CHARON · ${out.ttsModel}`, 0.45);
+      await playPcmBuffer(out.pcm);
+      if (runId !== charonRunId) return;
+      if (!nextPromise) break;
+      curPromise = nextPromise;
     }
 
-    charonAnalyser = charonAudioCtx.createAnalyser();
-    charonAnalyser.fftSize = 256;
-    charonData = new Uint8Array(charonAnalyser.frequencyBinCount);
-
-    charonSource = charonAudioCtx.createBufferSource();
-    charonSource.buffer = buffer;
-    charonSource.connect(charonAnalyser);
-    charonAnalyser.connect(charonAudioCtx.destination);
-
-    let finished = false;
-    const finishSpeaking = () => {
-      if (finished) return;
-      finished = true;
-      if (charonSafetyTimer) {
-        clearTimeout(charonSafetyTimer);
-        charonSafetyTimer = null;
-      }
-      charonSource = null;
-      charonAnalyser = null;
-      charonData = null;
-      setVoiceState("IDLE", state.handsFree ? "AUTO-MIC · LISTENING NEXT" : `READY · ${state.provider.toUpperCase()} + CHARON`, 0);
-      if (allowResume) resumeHandsFree(400);
-    };
-
-    setVoiceState("SPEAKING", `CHARON · ${ttsModel}`, 0.45);
-    charonSource.onended = finishSpeaking;
-    // Safety fallback in case a browser suspends/drops AudioBufferSourceNode.onended
-    const maxMs = Math.max(1500, Math.ceil(buffer.duration * 1000) + 2500);
-    charonSafetyTimer = setTimeout(finishSpeaking, maxMs);
-    charonSource.start();
+    charonSource = null;
+    charonAnalyser = null;
+    charonData = null;
+    setVoiceState("IDLE", state.handsFree ? "AUTO-MIC · LISTENING NEXT" : `READY · ${state.provider.toUpperCase()} + CHARON`, 0);
+    if (allowResume) resumeHandsFree(320);
   } catch (err) {
+    if (runId !== charonRunId) return;
     setVoiceState("IDLE", `CHARON TTS ERROR: ${err.message}`, 0);
-    if (allowResume) resumeHandsFree(500);
+    if (allowResume) resumeHandsFree(450);
   }
 }
 

@@ -28,6 +28,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -676,61 +677,85 @@ class VoiceController(
             resumeIfHandsFree()
             return
         }
+        val chunks = geminiTts.splitForFastTts(text)
+        if (chunks.isEmpty()) {
+            _ui.update { it.copy(state = VoiceState.IDLE, amplitude = 0f) }
+            resumeIfHandsFree(320L)
+            return
+        }
         speakJob?.cancel()
         lateinit var thisJob: Job
         thisJob = scope.launch {
             _ui.update {
                 it.copy(
                     state = VoiceState.SPEAKING,
-                    activeEngineLabel = if (conversationOpen) "Speaking · Charon (interrupt anytime)" else "Speaking · Charon (Gemini TTS)",
-                    amplitude = 0.35f
+                    activeEngineLabel = "Charon · Starting voice…",
+                    amplitude = 0.28f
                 )
             }
-            val result = geminiTts.synthesizeCharon(text)
-            result.onSuccess { pcm24k ->
-                if (speakJob !== thisJob) return@onSuccess
-                audioEngine.playPcm24k(pcm24k)
-                // Arm echo-safe barge-in monitor while Charon speaks in hands-free mode
-                if (conversationOpen) {
-                    speakStartedAtMs = System.currentTimeMillis()
-                    bargeInHits = 0
-                    bargeInArmed = audioEngine.startCapture()
-                    if (bargeInArmed) WakeWordService.pausedForCapture = true
-                }
-                // Estimate playback duration for 24 kHz 16-bit mono (48,000 bytes/sec)
-                val durationMs = (pcm24k.size * 1000L) / 48_000L
-                try {
-                    kotlinx.coroutines.delay(durationMs.coerceIn(300L, 60_000L))
-                } finally {
-                    if (speakJob === thisJob) {
-                        bargeInArmed = false
-                        bargeInHits = 0
-                        audioEngine.stopPlayback()
+            // Pipeline sentence synthesis: start chunk 0 immediately, prefetch next chunk while current plays
+            var currentDeferred = async(Dispatchers.IO) { geminiTts.synthesizeCharon(chunks[0]) }
+            var playedAny = false
+            try {
+                for (idx in chunks.indices) {
+                    val result = currentDeferred.await()
+                    if (speakJob !== thisJob) return@launch
+                    val nextDeferred = if (idx + 1 < chunks.size) {
+                        async(Dispatchers.IO) { geminiTts.synthesizeCharon(chunks[idx + 1]) }
+                    } else null
+
+                    val pcm = result.getOrNull()
+                    if (pcm == null) {
+                        val errMsg = result.exceptionOrNull()?.message ?: "unavailable"
+                        if (!playedAny) {
+                            _ui.update {
+                                it.copy(state = VoiceState.IDLE, amplitude = 0f, activeEngineLabel = "Charon TTS: $errMsg")
+                            }
+                        }
+                        break
+                    }
+
+                    if (!playedAny) {
+                        playedAny = true
+                        _ui.update {
+                            it.copy(
+                                state = VoiceState.SPEAKING,
+                                activeEngineLabel = if (conversationOpen) "Speaking · Charon (interrupt anytime)" else "Speaking · Charon",
+                                amplitude = 0.42f
+                            )
+                        }
                         if (conversationOpen) {
-                            audioEngine.stopCapture()
-                            WakeWordService.pausedForCapture = false
+                            speakStartedAtMs = System.currentTimeMillis()
+                            bargeInHits = 0
+                            bargeInArmed = audioEngine.startCapture()
+                            if (bargeInArmed) WakeWordService.pausedForCapture = true
                         }
                     }
+
+                    audioEngine.playPcm24k(pcm)
+                    val durationMs = (pcm.size * 1000L) / 48_000L
+                    kotlinx.coroutines.delay(durationMs.coerceIn(220L, 45_000L))
+                    if (nextDeferred == null) break
+                    currentDeferred = nextDeferred
                 }
-                if (speakJob !== thisJob) return@onSuccess
+            } finally {
+                if (speakJob === thisJob) {
+                    bargeInArmed = false
+                    bargeInHits = 0
+                    audioEngine.stopPlayback()
+                    if (conversationOpen) {
+                        audioEngine.stopCapture()
+                        WakeWordService.pausedForCapture = false
+                    }
+                }
+            }
+            if (speakJob !== thisJob) return@launch
+            if (playedAny) {
                 _ui.update {
                     if (it.state == VoiceState.SPEAKING) it.copy(state = VoiceState.IDLE, amplitude = 0f, activeEngineLabel = if (conversationOpen) "Auto-mic · Listening next" else "Idle") else it
                 }
-                resumeIfHandsFree(320L)
-            }.onFailure { err ->
-                if (speakJob !== thisJob) return@onFailure
-                bargeInArmed = false
-                bargeInHits = 0
-                WakeWordService.pausedForCapture = false
-                _ui.update {
-                    it.copy(
-                        state = VoiceState.IDLE,
-                        amplitude = 0f,
-                        activeEngineLabel = "Charon TTS: ${err.message ?: "unavailable"}"
-                    )
-                }
-                resumeIfHandsFree(450L)
             }
+            resumeIfHandsFree(320L)
         }
         speakJob = thisJob
     }
