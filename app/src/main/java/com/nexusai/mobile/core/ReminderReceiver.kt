@@ -21,6 +21,7 @@ class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val text = intent.getStringExtra(EXTRA_TEXT) ?: "Reminder"
         val id = intent.getIntExtra(EXTRA_ID, 5100)
+        ReminderStore.remove(context, id)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             nm.createNotificationChannel(

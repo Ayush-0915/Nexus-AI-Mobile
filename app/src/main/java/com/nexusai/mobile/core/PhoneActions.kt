@@ -54,9 +54,9 @@ object PhoneActions {
 
         tryFlashlight(context, text)?.let { return it }
         tryVolume(context, text)?.let { return it }
+        tryReminder(context, raw, text)?.let { return it }
         tryTimer(context, text)?.let { return it }
         tryAlarm(context, text)?.let { return it }
-        tryReminder(context, raw, text)?.let { return it }
         tryOpenApp(context, text)?.let { return it }
         return null
     }
@@ -169,36 +169,69 @@ object PhoneActions {
     }
 
     private fun tryReminder(context: Context, original: String, text: String): String? {
-        if (!text.contains("remind me") && !text.contains("yaad dila")) return null
-        val timeMatch = Regex("\\bin\\s+(\\d+)\\s*(hour|hours|hr|minute|minutes|min|mins|second|seconds|sec)\\b").find(text)
-            ?: return null
-        val n = timeMatch.groupValues[1].toIntOrNull() ?: return null
-        val unit = timeMatch.groupValues[2]
-        val delayMs = when {
-            unit.startsWith("h") -> n * 3_600_000L
-            unit.startsWith("m") -> n * 60_000L
-            else -> n * 1_000L
+        if (Regex("\\b(clear|cancel|delete)\\b.*\\breminders?\\b").containsMatchIn(text)) {
+            val n = ReminderStore.clearAll(context)
+            return if (n == 0) "No reminders to clear." else "Cleared $n reminder${if (n == 1) "" else "s"}."
         }
-        val cleanMsg = original
-            .replace(Regex("(?i)(remind me to|remind me|yaad dilao|yaad dila dena|yaad rakhna)"), "")
-            .replace(Regex("(?i)\\bin\\s+\\d+\\s*(hour|hours|hr|minute|minutes|min|mins|second|seconds|sec)\\b"), "")
-            .trim()
-            .ifBlank { "Nexus AI Reminder" }
+        if (Regex("\\b(show|list|my|upcoming|check)\\b.*\\breminders?\\b|\\breminders?$").containsMatchIn(text)) {
+            return ReminderStore.formatList(context)
+        }
+        if (!text.contains("remind me") && !text.contains("yaad dila") && !text.startsWith("reminder ")) return null
 
-        val triggerAt = System.currentTimeMillis() + delayMs
-        val id = (System.currentTimeMillis() and 0x7FFFFFFF).toInt()
-        val intent = Intent(context, ReminderReceiver::class.java).apply {
-            putExtra(ReminderReceiver.EXTRA_TEXT, cleanMsg)
-            putExtra(ReminderReceiver.EXTRA_ID, id)
+        val cal = Calendar.getInstance()
+        var triggerAt: Long? = null
+        var timePhraseRegex: Regex? = null
+
+        // Pattern 1: "in 30 minutes / 2 hours / 15 seconds"
+        val relMatch = Regex("\\bin\\s+(\\d+)\\s*(hour|hours|hr|hrs|minute|minutes|min|mins|second|seconds|sec)\\b").find(text)
+        if (relMatch != null) {
+            val n = relMatch.groupValues[1].toIntOrNull() ?: return null
+            val unit = relMatch.groupValues[2]
+            val delayMs = when {
+                unit.startsWith("h") -> n * 3_600_000L
+                unit.startsWith("m") -> n * 60_000L
+                else -> n * 1_000L
+            }
+            triggerAt = System.currentTimeMillis() + delayMs
+            timePhraseRegex = Regex("(?i)\\bin\\s+\\d+\\s*(hour|hours|hr|hrs|minute|minutes|min|mins|second|seconds|sec)\\b")
         }
-        val pi = PendingIntent.getBroadcast(
-            context, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-        val cal = Calendar.getInstance().apply { timeInMillis = triggerAt }
-        val at = String.format(Locale.US, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
-        return "Reminder set for $at: $cleanMsg."
+
+        // Pattern 2: "[tomorrow] at 5:30 pm" or "8 am" or "7 baje"
+        if (triggerAt == null) {
+            val tomorrow = Regex("\\b(tomorrow|kal)\\b").containsMatchIn(text)
+            val absMatch = Regex("(?:\\b(?:at|@)\\s*)(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.|baje)?\\b|\\b(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|baje)\\b").find(text)
+            if (absMatch != null) {
+                val hStr = absMatch.groupValues[1].ifBlank { absMatch.groupValues[4] }
+                val mStr = absMatch.groupValues[2].ifBlank { absMatch.groupValues[5] }
+                val mer = (absMatch.groupValues[3].ifBlank { absMatch.groupValues[6] }).replace(".", "")
+                var hour = hStr.toIntOrNull() ?: return null
+                val min = mStr.toIntOrNull() ?: 0
+                if (mer == "pm" && hour in 1..11) hour += 12
+                if (mer == "am" && hour == 12) hour = 0
+                if (hour in 0..23 && min in 0..59) {
+                    cal.set(Calendar.HOUR_OF_DAY, hour)
+                    cal.set(Calendar.MINUTE, min)
+                    cal.set(Calendar.SECOND, 0)
+                    cal.set(Calendar.MILLISECOND, 0)
+                    if (tomorrow) cal.add(Calendar.DAY_OF_YEAR, 1)
+                    else if (cal.timeInMillis <= System.currentTimeMillis()) cal.add(Calendar.DAY_OF_YEAR, 1)
+                    triggerAt = cal.timeInMillis
+                    timePhraseRegex = Regex("(?i)(\\b(tomorrow|kal|today|aaj)\\b|\\b(at|@)\\s*\\d{1,2}(:\\d{2})?\\s*(am|pm|a\\.m\\.|p\\.m\\.|baje)?\\b|\\b\\d{1,2}(:\\d{2})?\\s*(am|pm|baje)\\b)")
+                }
+            }
+        }
+
+        if (triggerAt == null) return null
+
+        var cleanMsg = original
+            .replace(Regex("(?i)(remind me to|remind me|reminder to|reminder|yaad dilao|yaad dila dena|yaad rakhna)"), "")
+        if (timePhraseRegex != null) cleanMsg = cleanMsg.replace(timePhraseRegex, "")
+        cleanMsg = cleanMsg.replace(Regex("\\s+"), " ").trim().trim('-', ':', ',').ifBlank { "Nexus AI Reminder" }
+
+        ReminderStore.schedule(context, cleanMsg, triggerAt)
+        val outCal = Calendar.getInstance().apply { timeInMillis = triggerAt }
+        val fmt = java.text.SimpleDateFormat("d MMM, h:mm a", Locale.US)
+        return "Reminder set for ${fmt.format(outCal.time)}: $cleanMsg."
     }
 
     private fun tryOpenApp(context: Context, text: String): String? {
