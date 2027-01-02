@@ -28,8 +28,15 @@ class SecurePrefs(context: Context) {
     }
 
     var activeProviderId: String
-        get() = prefs.getString("provider.id", "groq") ?: "groq"
-        set(value) = prefs.edit().putString("provider.id", value).apply()
+        // HARD RULE: Gemini API key is strictly for Charon TTS voice ONLY — never chat/responses.
+        get() {
+            val saved = prefs.getString("provider.id", "groq") ?: "groq"
+            return if (saved == "gemini") "groq" else saved
+        }
+        set(value) {
+            val safe = if (value == "gemini") "groq" else value
+            prefs.edit().putString("provider.id", safe).apply()
+        }
 
     var eyeTheme: EyeTheme
         get() = EyeTheme.entries.firstOrNull { it.id == prefs.getString("ui.theme", "ice") }
@@ -37,9 +44,16 @@ class SecurePrefs(context: Context) {
         set(value) = prefs.edit().putString("ui.theme", value.id).apply()
 
     var voiceEngine: VoiceEngine
-        get() = VoiceEngine.entries.firstOrNull { it.id == prefs.getString("voice.engine", "groq-charon") }
-            ?: VoiceEngine.GROQ_CHARON
-        set(value) = prefs.edit().putString("voice.engine", value.id).apply()
+        // HARD RULE: Gemini Live is disabled so Gemini API is used strictly for Charon TTS voice ONLY.
+        get() {
+            val saved = VoiceEngine.entries.firstOrNull { it.id == prefs.getString("voice.engine", "groq-charon") }
+                ?: VoiceEngine.GROQ_CHARON
+            return if (saved == VoiceEngine.GEMINI_LIVE) VoiceEngine.GROQ_CHARON else saved
+        }
+        set(value) {
+            val safe = if (value == VoiceEngine.GEMINI_LIVE) VoiceEngine.GROQ_CHARON else value
+            prefs.edit().putString("voice.engine", safe.id).apply()
+        }
 
     var languageMode: LanguageMode
         get() = LanguageMode.entries.firstOrNull { it.id == prefs.getString("voice.lang", "hinglish") }

@@ -87,8 +87,8 @@ fun SettingsScreen(
             // AI Provider & Key
             ChamferGlassCard(eyeTheme = eyeTheme) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("AI PROVIDER (KEYSTORE ENCRYPTED)", fontFamily = OxaniumFont, fontSize = 10.sp, letterSpacing = 1.2.sp, color = accent)
-                    AiProvider.ALL.chunked(3).forEach { row ->
+                    Text("CHAT PROVIDER (GEMINI IS TTS-ONLY)", fontFamily = OxaniumFont, fontSize = 10.sp, letterSpacing = 1.2.sp, color = accent)
+                    AiProvider.ALL.filter { it.id != "gemini" }.chunked(3).forEach { row ->
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             row.forEach { p ->
                                 val active = p.id == selectedProviderId
@@ -221,7 +221,7 @@ fun SettingsScreen(
                         Text("SAVE CHARON VOICE KEY", fontFamily = OxaniumFont)
                     }
                     if (charonSavedMsg.isNotBlank()) Text(charonSavedMsg, fontFamily = AnekFont, fontSize = 12.sp, color = NexusColors.Green)
-                    VoiceEngine.entries.forEach { engine ->
+                    VoiceEngine.entries.filter { it != VoiceEngine.GEMINI_LIVE }.forEach { engine ->
                         val selected = engine == voiceEngine
                         Row(
                             modifier = Modifier

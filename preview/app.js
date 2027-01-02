@@ -70,8 +70,12 @@ let state = {
   amplitude: 0,
   theme: store.get("nexus.theme", "ice"),
   lang: store.get("nexus.lang", "hinglish"),
-  // Always prefer Groq for chat/STT when a Groq key is saved (Gemini key is reserved for Charon TTS!)
-  provider: store.get("nexus.key.groq", "") ? "groq" : store.get("nexus.provider", "groq"),
+  // HARD RULE: Gemini API key is strictly reserved for Charon TTS voice ONLY — never for chat/STT.
+  provider: (() => {
+    const saved = store.get("nexus.provider", "groq");
+    if (saved === "gemini" || store.get("nexus.key.groq", "")) return "groq";
+    return saved;
+  })(),
   replies: store.get("nexus.replies", true),
   sfx: store.get("nexus.sfx", true),
   messages: store.get("nexus.messages", []),
@@ -245,7 +249,10 @@ function buildSystemPrompt() {
 }
 
 async function callAi(prompt) {
-  const p = PROVIDERS.find((x) => x.id === state.provider) || PROVIDERS[0];
+  // HARD RULE: Gemini API key is strictly for Charon TTS voice synthesis ONLY — never for chat/text tasks.
+  const effectiveProviderId = state.provider === "gemini" ? "groq" : state.provider;
+  const p = PROVIDERS.find((x) => x.id === effectiveProviderId) || PROVIDERS[0];
+  if (p.id === "gemini") throw new Error("Rule locked: Gemini API key is reserved strictly for Charon TTS voice.");
   const key = getKey(p.id).trim();
   const base = (p.id === "custom" ? store.get("nexus.customUrl", "") : p.base).replace(/\/$/, "");
   let model = getModel(p.id).trim();
@@ -1135,7 +1142,9 @@ function renderThemes() {
 }
 
 function renderProviders() {
-  $("providerGrid").replaceChildren(...PROVIDERS.map((p) => {
+  // Exclude Gemini from chat provider buttons because Gemini is hard-locked to Charon TTS voice ONLY.
+  const chatProviders = PROVIDERS.filter((p) => p.id !== "gemini");
+  $("providerGrid").replaceChildren(...chatProviders.map((p) => {
     const btn = document.createElement("button");
     btn.className = `prov-btn ${p.id === state.provider ? "active" : ""}`;
     btn.textContent = p.name;

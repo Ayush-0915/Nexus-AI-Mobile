@@ -34,7 +34,13 @@ class CloudChatClient(private val prefs: SecurePrefs) {
         userPrompt: String
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val provider = AiProvider.byId(prefs.activeProviderId)
+            // HARD RULE: Gemini API key is strictly reserved for Charon TTS voice synthesis ONLY — never for chat/text tasks.
+            val rawProviderId = prefs.activeProviderId
+            val resolvedId = if (rawProviderId == "gemini") "groq" else rawProviderId
+            val provider = AiProvider.byId(resolvedId)
+            require(provider.id != "gemini") {
+                "Policy lock: Gemini API key is reserved exclusively for Charon TTS voice. Use Groq for responses."
+            }
             val key = prefs.getApiKey(provider.id)
             val base = if (provider.id == "custom") prefs.customBaseUrl.trimEnd('/') else provider.baseUrl
             val model = prefs.getModel(provider.id)

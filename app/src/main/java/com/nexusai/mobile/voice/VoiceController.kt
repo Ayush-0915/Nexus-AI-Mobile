@@ -193,11 +193,11 @@ class VoiceController(
         _ui.update { it.copy(errorText = null, liveCaption = "", assistantCaption = "") }
 
         val hasGroq = prefs.getApiKey("groq").isNotEmpty()
-        val engine = prefs.voiceEngine
-        when {
-            engine == VoiceEngine.GEMINI_LIVE && prefs.getApiKey("gemini").isNotEmpty() -> startGeminiLive()
-            (engine == VoiceEngine.GROQ_CHARON || engine == VoiceEngine.AUTO) && hasGroq -> startGroqRecording()
-            else -> startDeviceSpeechRecognizer()
+        // HARD RULE: Gemini API is strictly for Charon TTS voice ONLY — never Gemini Live or STT.
+        if (hasGroq && prefs.voiceEngine != VoiceEngine.DEVICE) {
+            startGroqRecording()
+        } else {
+            startDeviceSpeechRecognizer()
         }
     }
 
