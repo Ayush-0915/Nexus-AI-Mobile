@@ -29,7 +29,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun NexusRoot(
     app: NexusApp,
-    onRequestMicPermission: (onGranted: () -> Unit) -> Unit
+    onRequestMicPermission: (onGranted: () -> Unit) -> Unit,
+    onMinimizeToGlobe: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf(NexusTab.COCKPIT) }
@@ -82,14 +83,15 @@ fun NexusRoot(
                             switchTheme(entries[(entries.indexOf(eyeTheme) + 1) % entries.size])
                         },
                         onSubmitText = { text -> app.voiceController.submitText(text, fromVoice = false) },
-                        onOpenSettings = { tab = NexusTab.SETTINGS; app.soundFx.play(SoundFx.Cue.OPEN) }
+                        onOpenSettings = { tab = NexusTab.SETTINGS; app.soundFx.play(SoundFx.Cue.OPEN) },
+                        onMinimizeToGlobe = onMinimizeToGlobe
                     )
 
                     NexusTab.CHAT -> ChatScreen(
                         messages = messages,
                         eyeTheme = eyeTheme,
                         onSearch = { searchQuery = it },
-                        onSend = { text -> app.voiceController.submitText(text, fromVoice = false) },
+                        onSend = { prompt, display -> app.voiceController.submitText(prompt, fromVoice = false, displayText = display) },
                         onExportMarkdown = { app.chatStore.exportAll(markdown = true) },
                         onClearAll = {
                             app.chatStore.clearAll()

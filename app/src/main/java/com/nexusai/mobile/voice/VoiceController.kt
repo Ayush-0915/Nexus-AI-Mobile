@@ -533,15 +533,16 @@ class VoiceController(
         }
     }
 
-    fun submitText(rawText: String, fromVoice: Boolean = false) {
+    fun submitText(rawText: String, fromVoice: Boolean = false, displayText: String? = null) {
         val text = rawText.trim()
         if (text.isEmpty()) return
+        val shown = displayText?.trim()?.takeIf { it.isNotEmpty() } ?: text
 
-        if (fromVoice && LanguageGuard.isPauseCommand(text)) {
+        if (fromVoice && LanguageGuard.isPauseCommand(shown)) {
             pauseListening()
             return
         }
-        if (fromVoice && _ui.value.state == VoiceState.PAUSED && LanguageGuard.isWakeCommand(text)) {
+        if (fromVoice && _ui.value.state == VoiceState.PAUSED && LanguageGuard.isWakeCommand(shown)) {
             conversationOpen = true
             quietRetries = 0
             sfx.play(SoundFx.Cue.WAKE)
@@ -556,13 +557,13 @@ class VoiceController(
             _ui.update {
                 it.copy(
                     state = VoiceState.THINKING,
-                    liveCaption = text,
+                    liveCaption = shown,
                     errorText = null,
                     isDeepReasoning = isDeep
                 )
             }
 
-            chatStore.append(MessageRole.USER, text, prefs.activeProviderId, prefs.languageMode.id, fromVoice)
+            chatStore.append(MessageRole.USER, shown, prefs.activeProviderId, prefs.languageMode.id, fromVoice)
             onChatUpdated()
 
             // Instant offline path (< 5 ms)

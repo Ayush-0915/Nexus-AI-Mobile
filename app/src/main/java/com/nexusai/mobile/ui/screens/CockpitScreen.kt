@@ -81,7 +81,8 @@ fun CockpitScreen(
     onToggleVoiceReply: () -> Unit,
     onCycleTheme: () -> Unit,
     onSubmitText: (String) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onMinimizeToGlobe: () -> Unit
 ) {
     val accent = NexusColors.accentFor(eyeTheme)
     val core = NexusColors.coreFor(eyeTheme)
@@ -153,7 +154,23 @@ fun CockpitScreen(
                         }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(accent.copy(alpha = 0.14f))
+                                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(99.dp))
+                                .clickable { onMinimizeToGlobe() }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "HOME",
+                                fontFamily = OxaniumFont,
+                                fontSize = 9.5.sp,
+                                letterSpacing = 1.sp,
+                                color = pale
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(99.dp))

@@ -272,6 +272,45 @@ fun SettingsScreen(
                 }
             }
 
+            // Floating corner globe overlay (over normal Android home screen & other apps)
+            ChamferGlassCard(eyeTheme = eyeTheme) {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                var globeOn by remember { mutableStateOf(com.nexusai.mobile.overlay.FloatingGlobeService.isRunning) }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("FLOATING CORNER GLOBE", fontFamily = OxaniumFont, fontSize = 10.sp, letterSpacing = 1.2.sp, color = accent)
+                    Text(
+                        "Shows a small draggable Nexus AI globe in any corner over your normal phone home screen and other apps (Online / Seeing indicator).",
+                        fontFamily = AnekFont,
+                        fontSize = 12.sp,
+                        color = NexusColors.InkDim
+                    )
+                    Button(
+                        onClick = {
+                            if (globeOn || com.nexusai.mobile.overlay.FloatingGlobeService.isRunning) {
+                                com.nexusai.mobile.overlay.FloatingGlobeService.hide(context)
+                                globeOn = false
+                            } else if (com.nexusai.mobile.overlay.FloatingGlobeService.canDraw(context)) {
+                                globeOn = com.nexusai.mobile.overlay.FloatingGlobeService.show(context)
+                            } else {
+                                val intent = android.content.Intent(
+                                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    android.net.Uri.parse("package:${context.packageName}")
+                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(intent)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = NexusColors.BgDeep),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (globeOn) "HIDE CORNER GLOBE" else if (com.nexusai.mobile.overlay.FloatingGlobeService.canDraw(context)) "SHOW CORNER GLOBE" else "ALLOW OVERLAY PERMISSION",
+                            fontFamily = OxaniumFont
+                        )
+                    }
+                }
+            }
+
             // Aperture Mode selector with real desktop Nexus AI preview screenshots
             ChamferGlassCard(eyeTheme = eyeTheme) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
