@@ -885,6 +885,10 @@ async function fetchLiveWeather(city, raw) {
   return `In ${hit.name} right now, it's ${temp}°C and ${cond} (feels like ${feels}°C). High ${hi}°C, low ${lo}°C${rain > 0 ? `, rain chance ${rain}%` : ""}, humidity ${hum}%.`;
 }
 
+function isLiveOnlyTopic(query) {
+  return /\b(latest news|today'?s news|breaking news|news|headlines|cricket score|ipl score|live score|match score|stock price|share price|gold price|silver price|bitcoin price|btc price|petrol price|diesel price|usd to inr|dollar rate|who won|election result)\b/i.test(query);
+}
+
 async function fetchLiveSearch(query) {
   const tavilyKey = store.get("nexus.key.tavily", "").trim();
   if (tavilyKey) {
@@ -904,6 +908,16 @@ async function fetchLiveSearch(query) {
         if (lines.length) return { context: lines.join("\n"), fallback: d.answer || lines[0], source: "Tavily · Live Search" };
       }
     } catch {}
+  }
+  // Skip Wikipedia for live-only queries (scores, prices, breaking news) to avoid 404s
+  if (isLiveOnlyTopic(query)) {
+    return {
+      missingLiveKey: true,
+      fallback: tavilyKey
+        ? `Couldn't fetch live data for "${query}".`
+        : "Live scores, news & prices need an optional free Tavily key (Settings → Live Weather & Web Search).",
+      source: "Tavily key optional",
+    };
   }
   // Keyless Wikipedia summary fallback (CORS-friendly for localhost preview)
   try {
@@ -1067,6 +1081,14 @@ async function handleSubmit(raw, fromVoice = false, displayText = null) {
         setVoiceState("THINKING", "Searching live web…", 0.25);
         const hit = await fetchLiveSearch(liveQ.query);
         if (hit) {
+          if (hit.missingLiveKey) {
+            addMsg("assistant", hit.fallback, hit.source);
+            playCue("warning");
+            $("caption").textContent = hit.fallback;
+            setVoiceState("IDLE", hit.source, 0);
+            if (shouldResume) resumeHandsFree(600);
+            return;
+          }
           let reply = hit.fallback;
           if (getKey(state.provider === "gemini" ? "groq" : state.provider).trim()) {
             reply = await callAi(`Answer concisely using ONLY these live web search results:\n${hit.context}\n\nQuestion: ${text}`).catch(() => hit.fallback);
@@ -2502,7 +2524,10 @@ placeGlobeCorner(store.get("nexus.globeCorner", "br"));
 if ($("minimizeHomeBtn")) $("minimizeHomeBtn").onclick = () => setMiniGlobeMode(true);
 if ($("miniGlobeModeBtn")) $("miniGlobeModeBtn").onclick = () => setMiniGlobeMode(homeOverlay.classList.contains("hidden"));
 if ($("homeOpenNexusBtn")) $("homeOpenNexusBtn").onclick = () => setMiniGlobeMode(false);
-if ($("gmOpenHudBtn")) $("gmOpenHudBtn").onclick = () => setMiniGlobeMode(false);
+if ($("gmOpenHudBtn")) $("gmOpenHudBtn").onclick = () => {
+  setMiniGlobeMode(false);
+  document.querySelector('[data-tab="cockpit"]')?.click();
+};
 if ($("gmToggleScreenBtn")) $("gmToggleScreenBtn").onclick = () => {
   seeingScreen = !seeingScreen;
   updateGlobeUi();

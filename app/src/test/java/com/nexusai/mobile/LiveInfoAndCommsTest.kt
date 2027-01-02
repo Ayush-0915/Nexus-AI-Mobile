@@ -85,6 +85,14 @@ class LiveInfoAndCommsTest {
     }
 
     @Test
+    fun distinguishesLiveOnlyTopicsFromEncyclopedicSearch() {
+        assertTrue(LiveInfoClient.isLiveOnlyTopic("today's cricket score"))
+        assertTrue(LiveInfoClient.isLiveOnlyTopic("gold price in India"))
+        assertTrue(LiveInfoClient.isNewsQuery("latest news India"))
+        assertFalse(LiveInfoClient.isLiveOnlyTopic("ISRO Chandrayaan"))
+    }
+
+    @Test
     fun normalizesIndianWhatsAppNumbers() {
         assertEquals("919876543210", CommsActions.normalizeWhatsAppPhone("9876543210"))
         assertEquals("919876543210", CommsActions.normalizeWhatsAppPhone("09876543210"))

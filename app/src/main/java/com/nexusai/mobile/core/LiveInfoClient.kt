@@ -122,14 +122,52 @@ class LiveInfoClient(private val prefs: SecurePrefs) {
             val tavilyRes = runCatching { searchTavily(tavilyKey, query) }.getOrNull()
             if (tavilyRes != null) return tavilyRes
         }
+        if (isNewsQuery(query)) {
+            val newsRes = runCatching { searchGoogleNewsRss(query) }.getOrNull()
+            if (newsRes != null) return newsRes
+        }
         val ddgRes = runCatching { searchDuckDuckGo(query) }.getOrNull()
         if (ddgRes != null) return ddgRes
-        val wikiRes = runCatching { searchWikipedia(query) }.getOrNull()
-        if (wikiRes != null) return wikiRes
+        // Skip Wikipedia for live-only queries (scores, prices, breaking news) to avoid 404s
+        if (!isLiveOnlyTopic(query)) {
+            val wikiRes = runCatching { searchWikipedia(query) }.getOrNull()
+            if (wikiRes != null) return wikiRes
+        }
         return LiveResult.Failed(
-            if (tavilyKey.isEmpty()) "No instant web result found. Add an optional free Tavily key in Settings → Live Search for news, cricket scores & prices."
+            if (tavilyKey.isEmpty()) "Live scores & prices need a free Tavily API key (Settings → Live Weather & Web Search)."
             else "No live web results found for \"$query\"."
         )
+    }
+
+    private fun searchGoogleNewsRss(query: String): LiveResult? {
+        val cleaned = query.replace(Regex("(?i)\\b(latest|today'?s|breaking|news|headlines|india)\\b"), "").trim()
+        val url = if (cleaned.length >= 2) {
+            "https://news.google.com/rss/search?q=${URLEncoder.encode(cleaned, "UTF-8")}&hl=en-IN&gl=IN&ceid=IN:en"
+        } else {
+            "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en"
+        }
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "NexusAI-Mobile/1.0")
+            .get()
+            .build()
+        return http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val xml = resp.body?.string().orEmpty()
+            val titles = Regex("<item>.*?<title>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?</title>", setOf(RegexOption.DOT_MATCHES_ALL))
+                .findAll(xml)
+                .map { it.groupValues[1].replace("&amp;", "&").replace("&apos;", "'").replace("&#39;", "'").replace("&quot;", "\"").trim() }
+                .filter { it.isNotBlank() && !it.equals("Google News", true) }
+                .take(4)
+                .toList()
+            if (titles.isEmpty()) return@use null
+            val block = titles.joinToString("\n") { "- $it" }
+            LiveResult.SearchContext(
+                contextBlock = "Latest Google News (India) headlines:\n$block",
+                fallbackSummary = "Top headlines: ${titles.take(3).joinToString(" • ")}",
+                sourceLabel = "Google News · Live"
+            )
+        }
     }
 
     private fun searchTavily(apiKey: String, query: String): LiveResult? {
@@ -288,6 +326,14 @@ class LiveInfoClient(private val prefs: SecurePrefs) {
         private fun titleCase(city: String): String =
             city.split(' ').filter { it.isNotBlank() }
                 .joinToString(" ") { w -> w.replaceFirstChar { it.uppercaseChar() } }
+
+        fun isNewsQuery(raw: String): Boolean =
+            Regex("\\b(news|headlines|breaking news|latest news|today'?s news)\\b", RegexOption.IGNORE_CASE)
+                .containsMatchIn(raw)
+
+        fun isLiveOnlyTopic(raw: String): Boolean =
+            Regex("\\b(latest news|today'?s news|breaking news|news|headlines|cricket score|ipl score|live score|match score|stock price|share price|gold price|silver price|bitcoin price|btc price|petrol price|diesel price|usd to inr|dollar rate|who won|election result)\\b", RegexOption.IGNORE_CASE)
+                .containsMatchIn(raw)
 
         fun wmoDescription(code: Int): String = when (code) {
             0 -> "clear sky"

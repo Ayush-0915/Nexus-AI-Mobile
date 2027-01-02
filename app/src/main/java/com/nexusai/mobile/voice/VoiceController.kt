@@ -11,7 +11,6 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.nexusai.mobile.ai.CloudChatClient
-import com.nexusai.mobile.ai.GeminiLiveClient
 import com.nexusai.mobile.ai.GeminiTtsClient
 import com.nexusai.mobile.ai.GroqWhisperClient
 import java.io.ByteArrayOutputStream
@@ -92,9 +91,6 @@ class VoiceController(
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speechRecognizer: SpeechRecognizer? = null
-    private var geminiLive: GeminiLiveClient? = null
-    private var liveUserBuffer = StringBuilder()
-    private var liveAssistantBuffer = StringBuilder()
 
     private val audioEngine: AudioEngine = AudioEngine(
         onMicFrame = { pcm ->
@@ -104,8 +100,6 @@ class VoiceController(
                         pcmBuffer.write(pcm)
                     }
                 }
-            } else {
-                geminiLive?.sendPcm16k(pcm)
             }
         },
         onAmplitude = { level, fromAssistant ->
@@ -329,8 +323,6 @@ class VoiceController(
             return
         }
         audioEngine.stopCapture()
-        geminiLive?.close()
-        geminiLive = null
         mainHandler.post {
             runCatching { speechRecognizer?.stopListening() }
         }
@@ -347,8 +339,6 @@ class VoiceController(
         recordingGroq = false
         WakeWordService.pausedForCapture = false
         audioEngine.release()
-        geminiLive?.close()
-        geminiLive = null
         mainHandler.post {
             runCatching { speechRecognizer?.cancel() }
             runCatching { tts?.stop() }
@@ -365,111 +355,6 @@ class VoiceController(
         audioEngine.stopPlayback()
         mainHandler.post { runCatching { tts?.stop() } }
         startListening()
-    }
-
-    private fun startGeminiLive() {
-        sfx.play(SoundFx.Cue.LISTEN)
-        _ui.update {
-            it.copy(
-                state = VoiceState.LISTENING,
-                activeEngineLabel = "Gemini Live (connecting…)"
-            )
-        }
-        liveUserBuffer.clear()
-        liveAssistantBuffer.clear()
-
-        geminiLive = GeminiLiveClient(prefs, object : GeminiLiveClient.Listener {
-            override fun onReady() {
-                val started = audioEngine.startCapture()
-                if (!started) {
-                    mainHandler.post {
-                        geminiLive?.close()
-                        geminiLive = null
-                        startDeviceSpeechRecognizer()
-                    }
-                    return
-                }
-                _ui.update {
-                    it.copy(
-                        state = VoiceState.LISTENING,
-                        activeEngineLabel = "Gemini Live · ${prefs.geminiVoiceName}"
-                    )
-                }
-            }
-
-            override fun onUserTranscript(text: String) {
-                if (!LanguageGuard.isAllowedScript(text)) return
-                liveUserBuffer.append(text)
-                val heard = liveUserBuffer.toString().trim()
-                _ui.update { it.copy(liveCaption = heard) }
-                if (LanguageGuard.isPauseCommand(heard)) {
-                    mainHandler.post { pauseListening() }
-                }
-            }
-
-            override fun onAssistantTranscript(text: String) {
-                liveAssistantBuffer.append(text)
-                _ui.update {
-                    it.copy(
-                        state = VoiceState.SPEAKING,
-                        assistantCaption = liveAssistantBuffer.toString().trim()
-                    )
-                }
-            }
-
-            override fun onAudioPcm24k(pcm: ByteArray) {
-                if (prefs.voiceRepliesEnabled) {
-                    audioEngine.playPcm24k(pcm)
-                }
-            }
-
-            override fun onInterrupted() {
-                audioEngine.stopPlayback()
-                liveAssistantBuffer.clear()
-                _ui.update { it.copy(state = VoiceState.LISTENING) }
-            }
-
-            override fun onTurnComplete() {
-                val userText = liveUserBuffer.toString().trim()
-                val replyText = liveAssistantBuffer.toString().trim()
-                liveUserBuffer.clear()
-                liveAssistantBuffer.clear()
-
-                if (userText.isNotEmpty() || replyText.isNotEmpty()) {
-                    scope.launch(Dispatchers.IO) {
-                        if (userText.isNotEmpty()) {
-                            chatStore.append(MessageRole.USER, userText, "gemini-live", prefs.languageMode.id, true)
-                        }
-                        if (replyText.isNotEmpty()) {
-                            chatStore.append(MessageRole.ASSISTANT, replyText, "gemini-live", prefs.languageMode.id, true)
-                        }
-                        onChatUpdated()
-                    }
-                }
-                _ui.update { it.copy(state = VoiceState.LISTENING, amplitude = 0f) }
-            }
-
-            override fun onClosed(reason: String) {
-                audioEngine.stopCapture()
-                audioEngine.stopPlayback()
-                geminiLive = null
-                mainHandler.post {
-                    if (prefs.voiceEngine == VoiceEngine.AUTO && _ui.value.state == VoiceState.LISTENING) {
-                        _ui.update { it.copy(errorText = "$reason — switched to device speech.") }
-                        startDeviceSpeechRecognizer()
-                    } else if (_ui.value.state != VoiceState.PAUSED) {
-                        _ui.update {
-                            it.copy(
-                                state = VoiceState.IDLE,
-                                activeEngineLabel = "Idle",
-                                errorText = reason,
-                                amplitude = 0f
-                            )
-                        }
-                    }
-                }
-            }
-        }).apply { connect() }
     }
 
     private fun startDeviceSpeechRecognizer() {
@@ -785,14 +670,23 @@ class VoiceController(
                         return@launch
                     }
                     is LiveInfoClient.LiveResult.Failed -> {
-                        if (liveQuery is LiveInfoClient.LiveQuery.Weather) {
+                        if (liveQuery is LiveInfoClient.LiveQuery.Weather ||
+                            (liveQuery is LiveInfoClient.LiveQuery.WebSearch && LiveInfoClient.isLiveOnlyTopic(liveQuery.query))
+                        ) {
+                            chatStore.append(MessageRole.ASSISTANT, liveRes.message, "live-search", prefs.languageMode.id, fromVoice)
+                            onChatUpdated()
                             _ui.update {
-                                it.copy(state = VoiceState.ERROR, errorText = liveRes.message, isDeepReasoning = false)
+                                it.copy(
+                                    state = VoiceState.IDLE,
+                                    assistantCaption = liveRes.message,
+                                    activeEngineLabel = if (liveQuery is LiveInfoClient.LiveQuery.Weather) "Weather unavailable" else "Tavily key optional",
+                                    isDeepReasoning = false
+                                )
                             }
-                            if (shouldResume) resumeIfHandsFree(900L)
+                            if (shouldResume) resumeIfHandsFree(600L)
                             return@launch
                         }
-                        // For web search misses, fall through gracefully to Groq chat
+                        // For general encyclopedic misses, fall through gracefully to Groq chat
                     }
                 }
             }

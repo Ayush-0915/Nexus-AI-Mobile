@@ -93,7 +93,8 @@ Setup inside **Settings**:
 |---|---|
 | **Engineering Rules** | `AGENTS.md` (mandatory Groq STT/LLM + Gemini Charon TTS-only rule) |
 | **Voice & Audio** | `VoiceController.kt` (continuous hands-free loop), `AudioEngine.kt` (16 kHz capture / 24 kHz playback + RMS meter), `SoundFx.kt` (19 Nexus v2 WAV cues) |
-| **AI & Speech Clients** | `CloudChatClient.kt` (Groq default, Gemini hard-blocked, `<think>` stripping), `GroqWhisperClient.kt` (`whisper-large-v3` / `turbo`), `GeminiTtsClient.kt` (`Charon` 24 kHz PCM TTS only), `GeminiLiveClient.kt` (present but disabled by policy) |
+| **AI & Speech Clients** | `CloudChatClient.kt` (Groq default, Gemini hard-blocked, `<think>` stripping), `GroqWhisperClient.kt` (`whisper-large-v3` / `turbo`), `GeminiTtsClient.kt` (streaming SSE `Charon` 24 kHz PCM TTS only) |
+| **Live Info & Comms** | `LiveInfoClient.kt` (keyless Open-Meteo weather + Tavily / Google News RSS / DuckDuckGo / Wikipedia search), `CommsActions.kt` (Call / SMS / WhatsApp with `ContactsContract` lookup + spoken/tapped Confirm/Cancel guard) |
 | **Offline & Language** | `LanguageGuard.kt` (English/Hindi/Hinglish lock, `\p{M}`-safe pause/wake detection, live IST system prompt), `QuickUtilities.kt` (exact IST time/date, world clock, units, math) |
 | **Storage & Security** | `SecurePrefs.kt` (Keystore `EncryptedSharedPreferences`, locks Gemini to TTS-only), `ChatStore.kt` (SQLite auto-save, search, Markdown/TXT export), `Models.kt` |
 | **PC Sync Crypto** | `PcSyncCrypto.kt`, `PcSyncClient.kt` (HKDF-SHA256 + AES-256-GCM matching Windows `Phone.cs` & `cloud/worker.js`) |
