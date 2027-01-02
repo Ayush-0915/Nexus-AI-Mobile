@@ -90,7 +90,7 @@ class VoiceController(
     private var liveUserBuffer = StringBuilder()
     private var liveAssistantBuffer = StringBuilder()
 
-    private val audioEngine = AudioEngine(
+    private val audioEngine: AudioEngine = AudioEngine(
         onMicFrame = { pcm ->
             if (recordingGroq) {
                 synchronized(pcmBuffer) {
