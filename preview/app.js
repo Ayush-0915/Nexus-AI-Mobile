@@ -95,10 +95,10 @@ function playCue(name, interrupt = false) {
   a.play().catch(() => {});
 }
 
-// Build symmetrical waveform bars matching cockpit.jpg
+// Build taller 31-bar symmetrical glowing waveform (approved Concepts 1 & 2)
 const waveWrap = $("waveform");
 const waveBars = [];
-for (let i = 0; i < 21; i++) {
+for (let i = 0; i < 31; i++) {
   const b = document.createElement("div");
   b.className = "wave-bar";
   waveWrap.appendChild(b);
@@ -111,10 +111,11 @@ function updateWaveform(dt) {
   const mid = (waveBars.length - 1) / 2;
   waveBars.forEach((bar, i) => {
     const dist = Math.abs(i - mid) / mid;
-    const env = Math.max(0.1, 1 - dist * dist);
-    const wave = active ? (0.28 + 0.72 * Math.abs(Math.sin(state.wavePhase * 4.4 + i * 0.65))) * (0.4 + state.amplitude * 0.9) : 0.08;
-    bar.style.height = `${3 + 22 * env * wave}px`;
-    bar.style.opacity = active ? String(0.5 + 0.5 * env) : "0.25";
+    const env = Math.max(0.12, 1 - dist * dist * 0.92);
+    const sec = 0.65 + 0.35 * Math.sin(state.wavePhase * 2.1 + i * 1.15);
+    const wave = active ? (0.24 + 0.76 * Math.abs(Math.sin(state.wavePhase * 4.8 + i * 0.55)) * sec) * (0.42 + state.amplitude * 0.95) : 0.08 + 0.04 * Math.abs(Math.sin(i * 0.7));
+    bar.style.height = `${3.5 + 34 * env * wave}px`;
+    bar.style.opacity = active ? String(0.5 + 0.5 * env) : "0.28";
   });
 }
 
@@ -494,9 +495,10 @@ function addMsg(role, text, provider = "") {
 function setVoiceState(v, engineLabel, amp = state.amplitude) {
   state.voiceState = v;
   state.amplitude = amp;
-  $("hudStatus").textContent = `${v} · ${$("langSelect").selectedOptions[0]?.textContent?.toUpperCase() || "HINGLISH"}`;
+  $("hudStatus").textContent = `GROQ · CHARON · ${v}`;
   if (engineLabel) $("engineLabel").textContent = engineLabel.toUpperCase();
   $("talkBtn").classList.toggle("listening", v === "LISTENING");
+  if ($("edgeGlow")) $("edgeGlow").classList.toggle("active", ["LISTENING", "THINKING", "SPEAKING"].includes(v));
 }
 
 async function handleSubmit(raw, fromVoice = false) {
@@ -512,7 +514,11 @@ async function handleSubmit(raw, fromVoice = false) {
     return;
   }
 
-  $("caption").textContent = `"${text}"`;
+  if ($("userQuote")) {
+    $("userQuote").textContent = text;
+    $("userQuote").classList.remove("hidden");
+  }
+  $("caption").textContent = "Thinking…";
   setVoiceState("THINKING", "Thinking…", 0.28);
   addMsg("user", text, state.provider);
 
@@ -1040,8 +1046,8 @@ function applyTheme(id, animate = false) {
   store.set("nexus.theme", id);
   document.body.dataset.theme = id;
 
-  const found = THEMES.find((t) => t.id === id) || THEMES[0];
-  $("themeBtn").textContent = found.label.toUpperCase();
+  const shortLabel = id === "ice" ? "ICE" : id === "focus" ? "FOCUS" : "SHARINGAN";
+  $("themeBtn").textContent = shortLabel;
 
   if (animate && prev !== id) {
     state.deepElapsed = 0;
@@ -1573,8 +1579,16 @@ $("pauseBtn").onclick = () => {
   stopVoice();
   playCue("dismiss");
   setVoiceState("PAUSED", "Paused locally", 0);
-  $("caption").textContent = "Paused locally. Say \"listen\" or tap Talk.";
+  $("caption").textContent = "Paused locally.";
 };
+if ($("keyboardToggleBtn")) {
+  $("keyboardToggleBtn").onclick = () => {
+    const form = $("cockpitForm");
+    const open = form.classList.toggle("hidden") === false;
+    $("keyboardToggleBtn").classList.toggle("active", open);
+    if (open) $("cockpitInput").focus();
+  };
+}
 document.querySelectorAll(".chip").forEach((c) => { c.onclick = () => handleSubmit(c.dataset.q, false); });
 $("cockpitForm").onsubmit = (e) => { e.preventDefault(); const v = $("cockpitInput").value; $("cockpitInput").value = ""; handleSubmit(v, false); };
 $("chatForm").onsubmit = (e) => { e.preventDefault(); const v = $("chatInput").value; $("chatInput").value = ""; handleSubmit(v, false); };

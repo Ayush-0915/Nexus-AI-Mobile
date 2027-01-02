@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#070a0f" />
   <title>Nexus AI · Mobile Android Preview</title>
   <link rel="icon" href="assets/nexus-logo.png" />
-  <link rel="stylesheet" href="app.css?v=12" />
+  <link rel="stylesheet" href="app.css?v=13" />
 </head>
 <body data-theme="ice">
   <div class="blueprint-grid" aria-hidden="true"></div>
@@ -35,6 +35,9 @@
       <div class="phone-screen">
         <div class="phone-grid" aria-hidden="true"></div>
 
+        <!-- Siri-style ambient 4-edge screen glow (pulses with real voice amplitude) -->
+        <div class="edge-glow" id="edgeGlow" aria-hidden="true"></div>
+
         <!-- COCKPIT -->
         <section id="tab-cockpit" class="screen active">
           <header class="chamfer-card hud-top">
@@ -42,41 +45,43 @@
               <canvas id="brandLogoCanvas" width="84" height="84" class="brand-avatar" aria-label="Nexus AI animated logo"></canvas>
               <div>
                 <div class="brand">NEXUS AI</div>
-                <div class="hud-sub" id="hudStatus">READY · ENGLISH / HINDI / HINGLISH</div>
+                <div class="hud-sub" id="hudStatus">GROQ · CHARON · READY</div>
               </div>
             </div>
             <div class="hud-actions">
-              <button id="themeBtn" class="pill-btn">NEXUS ICE</button>
+              <button id="themeBtn" class="pill-btn">ICE</button>
               <button id="voiceReplyBtn" class="icon-btn" title="Toggle spoken replies">🔊</button>
             </div>
           </header>
 
           <button id="keyBanner" class="chamfer-card key-banner hidden">
-            Add a Gemini, Groq, or OpenRouter key in Settings to unlock AI voice replies. Offline math, units &amp; world clock already work.
+            Add Groq + Gemini (Charon) keys in Settings. Offline IST time, math &amp; units already work.
           </button>
 
           <div class="orb-wrap">
             <canvas id="orbCanvas" width="600" height="600" title="Tap to talk"></canvas>
             <div class="waveform" id="waveform" aria-hidden="true"></div>
-            <div class="chamfer-card caption-card">
-              <div id="caption" class="caption">Tap the Oculus or ask anything.</div>
-              <div id="engineLabel" class="engine-label">IDLE · OFFLINE READY</div>
+            <div class="transcript">
+              <div id="userQuote" class="user-quote hidden"></div>
+              <div id="caption" class="caption">How can I help?</div>
+              <div id="engineLabel" class="engine-label">GROQ WHISPER · CHARON</div>
             </div>
           </div>
 
           <div class="quick-chips">
-            <button class="chip" data-q="time in tokyo">Time in Tokyo</button>
-            <button class="chip" data-q="15 km in miles">15 km in miles</button>
+            <button class="chip" data-q="what time is it">Time IST</button>
+            <button class="chip" data-q="15 km in miles">15 km → mi</button>
             <button class="chip" data-q="128 * 45">128 * 45</button>
           </div>
 
-          <div class="voice-controls">
+          <div class="voice-pill-dock">
             <button id="pauseBtn" class="circle-sm" title="Pause listening">⏸</button>
             <button id="talkBtn" class="circle-lg" title="Talk / stop">🎙</button>
+            <button id="keyboardToggleBtn" class="circle-sm" title="Type command">⌨</button>
           </div>
 
-          <form id="cockpitForm" class="input-bar">
-            <input id="cockpitInput" type="text" placeholder="Type in English, Hindi, or Hinglish…" autocomplete="off" />
+          <form id="cockpitForm" class="input-bar hidden">
+            <input id="cockpitInput" type="text" placeholder="Ask in English, Hindi, or Hinglish…" autocomplete="off" />
             <button type="submit" class="send-btn" title="Send">➤</button>
           </form>
         </section>
@@ -186,14 +191,14 @@
 
         <!-- FLOATING CHAMFERED BOTTOM DOCK -->
         <nav class="dock">
-          <button class="dock-btn active" data-tab="cockpit"><span>◉</span><small>COCKPIT</small></button>
-          <button class="dock-btn" data-tab="chat"><span>◫</span><small>CHAT</small></button>
-          <button class="dock-btn" data-tab="sync"><span>⇅</span><small>PC SYNC</small></button>
-          <button class="dock-btn" data-tab="settings"><span>⚙</span><small>SETTINGS</small></button>
+          <button class="dock-btn active" data-tab="cockpit"><i class="dock-ind"></i><span>◉</span><small>COCKPIT</small></button>
+          <button class="dock-btn" data-tab="chat"><i class="dock-ind"></i><span>◫</span><small>CHAT</small></button>
+          <button class="dock-btn" data-tab="sync"><i class="dock-ind"></i><span>⇅</span><small>SYNC</small></button>
+          <button class="dock-btn" data-tab="settings"><i class="dock-ind"></i><span>⚙</span><small>SETTINGS</small></button>
         </nav>
       </div>
     </div>
   </div>
-  <script type="module" src="app.js?v=12"></script>
+  <script type="module" src="app.js?v=13"></script>
 </body>
 </html>

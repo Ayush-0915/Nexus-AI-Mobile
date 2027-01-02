@@ -1,5 +1,11 @@
 package com.nexusai.mobile.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,16 +38,27 @@ import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * Exact Nexus AI obsidian backdrop + top radial volt halo + 48px blueprint grid
- * matching `website/styles.css` (`.grain` + `body` background).
+ * Exact Nexus AI obsidian backdrop + blueprint grid + Siri-style ambient 4-edge glow
+ * (approved from Concept 2 — softly visible at rest, pulsing brighter during active voice).
  */
 @Composable
 fun BlueprintBackdrop(
     eyeTheme: EyeTheme,
     modifier: Modifier = Modifier,
+    edgeGlowActive: Boolean = false,
+    amplitude: Float = 0f,
     content: @Composable BoxScope.() -> Unit
 ) {
     val accent = NexusColors.accentFor(eyeTheme)
+    val core = NexusColors.coreFor(eyeTheme)
+    val inf = rememberInfiniteTransition(label = "edge_glow")
+    val pulse by inf.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(if (edgeGlowActive) 900 else 2800, easing = LinearEasing), RepeatMode.Reverse),
+        label = "edge_pulse"
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -51,10 +69,10 @@ fun BlueprintBackdrop(
             )
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            // Subtle top radial atmosphere glow matching website hero
+            // Soft top radial atmosphere glow
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(accent.copy(alpha = 0.14f), Color.Transparent),
+                    colors = listOf(core.copy(alpha = 0.14f), Color.Transparent),
                     center = Offset(size.width * 0.5f, -size.height * 0.04f),
                     radius = size.width * 0.95f
                 ),
@@ -64,7 +82,7 @@ fun BlueprintBackdrop(
 
             // 48dp blueprint grid lines
             val step = 48.dp.toPx()
-            val gridColor = accent.copy(alpha = 0.045f)
+            val gridColor = accent.copy(alpha = 0.04f)
             var x = 0f
             while (x < size.width) {
                 drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
@@ -75,20 +93,60 @@ fun BlueprintBackdrop(
                 drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
                 y += step
             }
+
+            // Siri-style 4-edge ambient glow
+            val edgeAlpha = (if (edgeGlowActive) 0.34f + amplitude * 0.28f else 0.11f) * pulse
+            val spread = if (edgeGlowActive) 64.dp.toPx() else 30.dp.toPx()
+
+            // Top edge
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(core.copy(alpha = edgeAlpha), Color.Transparent),
+                    startY = 0f, endY = spread
+                ),
+                topLeft = Offset.Zero,
+                size = androidx.compose.ui.geometry.Size(size.width, spread)
+            )
+            // Bottom edge
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, core.copy(alpha = edgeAlpha * 0.85f)),
+                    startY = size.height - spread, endY = size.height
+                ),
+                topLeft = Offset(0f, size.height - spread),
+                size = androidx.compose.ui.geometry.Size(size.width, spread)
+            )
+            // Left edge
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(core.copy(alpha = edgeAlpha * 0.9f), Color.Transparent),
+                    startX = 0f, endX = spread * 0.72f
+                ),
+                topLeft = Offset.Zero,
+                size = androidx.compose.ui.geometry.Size(spread * 0.72f, size.height)
+            )
+            // Right edge
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(Color.Transparent, core.copy(alpha = edgeAlpha * 0.9f)),
+                    startX = size.width - spread * 0.72f, endX = size.width
+                ),
+                topLeft = Offset(size.width - spread * 0.72f, 0f),
+                size = androidx.compose.ui.geometry.Size(spread * 0.72f, size.height)
+            )
         }
         content()
     }
 }
 
 /**
- * Chamfered holographic glass panel directly modeled after `Fx.hlsl` (`ps_glass`):
- * four 45° cut corners, deep tinted translucent fill, luminous border, and bright top/bottom rail highlights.
+ * Chamfered holographic glass panel modeled after `Fx.hlsl` (`ps_glass`).
  */
 @Composable
 fun ChamferGlassCard(
     eyeTheme: EyeTheme,
     modifier: Modifier = Modifier,
-    chamfer: Dp = 14.dp,
+    chamfer: Dp = 12.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -118,26 +176,25 @@ fun ChamferGlassCard(
                 drawPath(
                     path = path,
                     brush = Brush.verticalGradient(
-                        colors = listOf(tint.copy(alpha = 0.86f), NexusColors.BgDeep.copy(alpha = 0.92f))
+                        colors = listOf(tint.copy(alpha = 0.82f), NexusColors.BgDeep.copy(alpha = 0.90f))
                     )
                 )
                 drawPath(
                     path = path,
-                    color = accent.copy(alpha = 0.42f),
-                    style = Stroke(width = 1.2.dp.toPx())
+                    color = accent.copy(alpha = 0.38f),
+                    style = Stroke(width = 1.1.dp.toPx())
                 )
-                // Signature hot edge bars along top & bottom (matching ps_glass in Fx.hlsl)
                 drawLine(
-                    color = pale.copy(alpha = 0.85f),
+                    color = pale.copy(alpha = 0.78f),
                     start = Offset(size.width * 0.22f, 0.8f),
                     end = Offset(size.width * 0.44f, 0.8f),
-                    strokeWidth = 2.dp.toPx()
+                    strokeWidth = 1.8.dp.toPx()
                 )
                 drawLine(
-                    color = accent.copy(alpha = 0.72f),
+                    color = accent.copy(alpha = 0.65f),
                     start = Offset(size.width * 0.64f, size.height - 0.8f),
                     end = Offset(size.width * 0.84f, size.height - 0.8f),
-                    strokeWidth = 2.dp.toPx()
+                    strokeWidth = 1.8.dp.toPx()
                 )
                 drawContent()
             }
@@ -147,7 +204,7 @@ fun ChamferGlassCard(
 }
 
 /**
- * Symmetrical glowing voice level bars matching the Voice Assistant panel in `docs/images/cockpit.jpg`.
+ * Upgraded taller 31-bar glowing symmetrical voice equalizer (approved from Concepts 1 & 2).
  */
 @Composable
 fun VoiceWaveformBars(
@@ -156,29 +213,37 @@ fun VoiceWaveformBars(
     phase: Float,
     color: Color,
     modifier: Modifier = Modifier,
-    barCount: Int = 21
+    barCount: Int = 31
 ) {
     Row(
-        modifier = modifier.height(28.dp),
+        modifier = modifier.height(42.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val mid = barCount / 2f
+        val mid = (barCount - 1) / 2f
         for (i in 0 until barCount) {
             val dist = abs(i - mid) / mid
-            val envelope = (1f - dist * dist).coerceIn(0.1f, 1f)
+            val envelope = (1f - dist * dist * 0.92f).coerceIn(0.12f, 1f)
+            val secondary = 0.65f + 0.35f * sin(phase * 2.1f + i * 1.15f)
             val wave = if (isActive) {
-                (0.28f + 0.72f * abs(sin(phase * 4.2f + i * 0.65f))) * (0.35f + amplitude * 0.9f)
+                (0.24f + 0.76f * abs(sin(phase * 4.8f + i * 0.55f)) * secondary) * (0.42f + amplitude * 0.95f)
             } else {
-                0.08f
+                0.08f + 0.04f * abs(sin(i * 0.7f))
             }
-            val barH = (3f + 24f * envelope * wave).dp
+            val barH = (3.5f + 37f * envelope * wave).dp
             Box(
                 modifier = Modifier
-                    .width(2.5.dp)
+                    .width(2.6.dp)
                     .height(barH)
                     .clip(RoundedCornerShape(99.dp))
-                    .background(color.copy(alpha = if (isActive) 0.55f + 0.45f * envelope else 0.25f))
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (isActive) 0.88f * envelope else 0.14f),
+                                color.copy(alpha = if (isActive) 0.92f else 0.28f)
+                            )
+                        )
+                    )
             )
         }
     }

@@ -1,5 +1,6 @@
 package com.nexusai.mobile.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Pause
@@ -40,6 +42,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +61,14 @@ import com.nexusai.mobile.ui.theme.AnekFont
 import com.nexusai.mobile.ui.theme.NexusColors
 import com.nexusai.mobile.ui.theme.OxaniumFont
 
+/**
+ * Approved next-gen Nexus AI Mobile Cockpit combining Concepts 1 & 2:
+ * - Siri-style animated 4-edge ambient glow pulsing with real voice amplitude
+ * - Compact chamfered top header with GROQ · CHARON status & mode toggle pill
+ * - Larger glowing Oculus eye + taller 31-bar symmetrical audio waveform
+ * - Frameless editorial two-line transcript (dim user quote above, bold white reply below)
+ * - Compact Pause · Glowing Mic · Keyboard pill dock (expandable input bar on tap)
+ */
 @Composable
 fun CockpitScreen(
     ui: VoiceUiState,
@@ -73,8 +84,10 @@ fun CockpitScreen(
     onOpenSettings: () -> Unit
 ) {
     val accent = NexusColors.accentFor(eyeTheme)
+    val core = NexusColors.coreFor(eyeTheme)
     val pale = NexusColors.paleFor(eyeTheme)
     var typed by remember { mutableStateOf("") }
+    var showKeyboard by remember { mutableStateOf(false) }
     var wavePhase by remember { mutableFloatStateOf(0f) }
 
     val isActiveVoice = ui.state == VoiceState.LISTENING || ui.state == VoiceState.SPEAKING
@@ -90,15 +103,25 @@ fun CockpitScreen(
         }
     }
 
-    BlueprintBackdrop(eyeTheme = eyeTheme) {
+    val shortThemeLabel = when (eyeTheme) {
+        EyeTheme.ICE_BLUE -> "ICE"
+        EyeTheme.DEEP_FOCUS -> "FOCUS"
+        EyeTheme.SHARINGAN -> "SHARINGAN"
+    }
+
+    BlueprintBackdrop(
+        eyeTheme = eyeTheme,
+        edgeGlowActive = isActiveVoice || ui.state == VoiceState.THINKING,
+        amplitude = ui.amplitude
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 10.dp),
+                .padding(horizontal = 20.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top HUD rail matching Windows cockpit.jpg with exact animated logo
+            // Sleek chamfered top status pill (Concept 1)
             ChamferGlassCard(eyeTheme = eyeTheme, chamfer = 10.dp) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -109,7 +132,7 @@ fun CockpitScreen(
                         NexusHeaderLogo(
                             eyeTheme = eyeTheme,
                             isActive = isActiveVoice,
-                            size = 36.dp
+                            size = 34.dp
                         )
                         Spacer(Modifier.width(10.dp))
                         Column {
@@ -117,15 +140,15 @@ fun CockpitScreen(
                                 text = "NEXUS AI",
                                 fontFamily = OxaniumFont,
                                 fontSize = 14.sp,
-                                letterSpacing = 2.4.sp,
-                                color = accent
+                                letterSpacing = 2.2.sp,
+                                color = NexusColors.Ice
                             )
                             Text(
-                                text = "${ui.state.label.uppercase()} · ${languageMode.label.uppercase()}",
+                                text = "GROQ · CHARON · ${ui.state.label.uppercase()}",
                                 fontFamily = OxaniumFont,
                                 fontSize = 9.sp,
-                                letterSpacing = 0.8.sp,
-                                color = NexusColors.InkDim
+                                letterSpacing = 0.9.sp,
+                                color = accent
                             )
                         }
                     }
@@ -133,16 +156,17 @@ fun CockpitScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(accent.copy(alpha = 0.14f))
+                                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(99.dp))
                                 .clickable { onCycleTheme() }
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                .padding(horizontal = 11.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = eyeTheme.label.uppercase(),
+                                text = shortThemeLabel,
                                 fontFamily = OxaniumFont,
                                 fontSize = 9.5.sp,
-                                letterSpacing = 0.8.sp,
+                                letterSpacing = 1.sp,
                                 color = pale
                             )
                         }
@@ -160,15 +184,19 @@ fun CockpitScreen(
 
             if (!hasApiKey) {
                 Spacer(Modifier.height(8.dp))
-                ChamferGlassCard(
-                    eyeTheme = EyeTheme.DEEP_FOCUS,
-                    chamfer = 8.dp,
-                    onClick = onOpenSettings
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(NexusColors.Surface.copy(alpha = 0.85f))
+                        .border(1.dp, NexusColors.Amber.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .clickable { onOpenSettings() }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(
-                        text = "Add a Gemini, Groq, or OpenRouter key in Settings to unlock AI voice replies. Offline math, units & world clock already work.",
+                        text = "Add Groq + Gemini (Charon) keys in Settings. Offline IST time, math & units already work.",
                         fontFamily = AnekFont,
-                        fontSize = 12.5.sp,
+                        fontSize = 12.sp,
                         color = NexusColors.Amber
                     )
                 }
@@ -176,18 +204,18 @@ fun CockpitScreen(
 
             Spacer(Modifier.weight(1f))
 
-            // Authentic Nexus AI Oculus orb with boot assembly & exact transition animations
+            // Larger centerpiece Oculus eye
             NexusOrb(
                 state = ui.state,
                 eyeTheme = eyeTheme,
                 amplitude = ui.amplitude,
-                size = 276.dp,
+                size = 286.dp,
                 onClick = onTalkClick
             )
 
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(6.dp))
 
-            // Symmetrical Voice Waveform Bars (exact match to Voice Assistant panel in cockpit.jpg)
+            // Taller glowing symmetrical 31-bar audio waveform (Concepts 1 & 2)
             VoiceWaveformBars(
                 amplitude = ui.amplitude,
                 isActive = isActiveVoice,
@@ -195,72 +223,85 @@ fun CockpitScreen(
                 color = accent
             )
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(14.dp))
 
-            // Answer / Caption readout inside subtle chamfered glass pill
-            ChamferGlassCard(eyeTheme = eyeTheme, chamfer = 10.dp) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
+            // Frameless two-line transcript readout (Concept 2 — no boxy clutter!)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (ui.liveCaption.isNotBlank() && ui.errorText.isNullOrBlank()) {
                     Text(
-                        text = when {
-                            !ui.errorText.isNullOrBlank() -> ui.errorText
-                            ui.assistantCaption.isNotBlank() && ui.state != VoiceState.LISTENING -> ui.assistantCaption
-                            ui.liveCaption.isNotBlank() -> "\"${ui.liveCaption}\""
-                            ui.state == VoiceState.LISTENING -> "Listening in English, Hindi, or Hinglish…"
-                            ui.state == VoiceState.PAUSED -> "Paused locally. Say \"listen\" or tap Talk."
-                            else -> "Tap the Oculus or ask anything."
-                        },
+                        text = ui.liveCaption,
                         fontFamily = AnekFont,
-                        fontWeight = FontWeight.Light,
-                        fontSize = 18.sp,
-                        lineHeight = 24.sp,
-                        color = when {
-                            !ui.errorText.isNullOrBlank() -> NexusColors.Amber
-                            ui.state == VoiceState.LISTENING -> accent
-                            else -> NexusColors.Ice
-                        },
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 15.sp,
+                        color = NexusColors.InkDim,
                         textAlign = TextAlign.Center,
-                        maxLines = 3,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = ui.activeEngineLabel.ifBlank { providerLabel }.uppercase(),
-                        fontFamily = OxaniumFont,
-                        fontSize = 9.sp,
-                        letterSpacing = 1.1.sp,
-                        color = NexusColors.InkFaint
-                    )
                 }
+                Text(
+                    text = when {
+                        !ui.errorText.isNullOrBlank() -> ui.errorText
+                        ui.assistantCaption.isNotBlank() && ui.state != VoiceState.LISTENING -> ui.assistantCaption
+                        ui.state == VoiceState.LISTENING -> "Listening…"
+                        ui.state == VoiceState.THINKING -> "Thinking…"
+                        ui.state == VoiceState.PAUSED -> "Paused locally."
+                        else -> "How can I help?"
+                    },
+                    fontFamily = AnekFont,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 22.sp,
+                    lineHeight = 28.sp,
+                    color = if (!ui.errorText.isNullOrBlank()) NexusColors.Amber else NexusColors.Ice,
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = (ui.activeEngineLabel.ifBlank { "${languageMode.label} · $providerLabel" }).uppercase(),
+                    fontFamily = OxaniumFont,
+                    fontSize = 9.5.sp,
+                    letterSpacing = 1.2.sp,
+                    color = accent.copy(alpha = 0.78f)
+                )
             }
 
             Spacer(Modifier.weight(1f))
 
-            // Quick chips
+            // Compact quick-action chips
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
             ) {
-                QuickChip("Time in Tokyo", accent) { onSubmitText("time in tokyo") }
-                QuickChip("15 km in miles", accent) { onSubmitText("15 km in miles") }
+                QuickChip("Time IST", accent) { onSubmitText("what time is it") }
+                QuickChip("15 km → mi", accent) { onSubmitText("15 km in miles") }
                 QuickChip("128 * 45", accent) { onSubmitText("128 * 45") }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(14.dp))
 
-            // Talk / Pause controls
+            // Approved compact voice pill dock: Pause · Luminous Mic · Keyboard (Concept 2)
             Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(NexusColors.glassTintFor(eyeTheme).copy(alpha = 0.88f))
+                    .border(1.dp, accent.copy(alpha = 0.34f), RoundedCornerShape(99.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(NexusColors.Surface)
-                        .border(1.dp, accent.copy(0.32f), CircleShape)
+                        .background(NexusColors.Surface2.copy(alpha = 0.9f))
                         .clickable { onPauseClick() },
                     contentAlignment = Alignment.Center
                 ) {
@@ -274,71 +315,97 @@ fun CockpitScreen(
 
                 Box(
                     modifier = Modifier
-                        .size(64.dp)
+                        .size(58.dp)
                         .clip(CircleShape)
-                        .background(if (ui.state == VoiceState.LISTENING) accent else NexusColors.glassTintFor(eyeTheme))
-                        .border(1.8.dp, accent, CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                colors = if (ui.state == VoiceState.LISTENING) {
+                                    listOf(pale, accent, core)
+                                } else {
+                                    listOf(accent.copy(alpha = 0.92f), core.copy(alpha = 0.85f))
+                                }
+                            )
+                        )
+                        .border(1.5.dp, pale.copy(alpha = 0.65f), CircleShape)
                         .clickable { onTalkClick() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (ui.state == VoiceState.PAUSED) Icons.Rounded.MicOff else Icons.Rounded.Mic,
                         contentDescription = "Talk",
-                        tint = if (ui.state == VoiceState.LISTENING) NexusColors.BgDeep else pale,
-                        modifier = Modifier.size(28.dp)
+                        tint = NexusColors.BgDeep,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(if (showKeyboard) accent.copy(alpha = 0.22f) else NexusColors.Surface2.copy(alpha = 0.9f))
+                        .clickable { showKeyboard = !showKeyboard },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Keyboard,
+                        contentDescription = "Type command",
+                        tint = if (showKeyboard) accent else NexusColors.InkDim,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
-
-            // Command bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = typed,
-                    onValueChange = { typed = it },
-                    placeholder = {
-                        Text(
-                            "Type in English, Hindi, or Hinglish…",
-                            fontFamily = AnekFont,
-                            fontSize = 14.sp,
-                            color = NexusColors.InkFaint
-                        )
-                    },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(6.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = accent,
-                        unfocusedBorderColor = NexusColors.borderFor(eyeTheme),
-                        focusedContainerColor = NexusColors.Surface,
-                        unfocusedContainerColor = NexusColors.Surface,
-                        focusedTextColor = NexusColors.Ice,
-                        unfocusedTextColor = NexusColors.Ice,
-                        cursorColor = accent
-                    )
-                )
-                Spacer(Modifier.width(8.dp))
-                Box(
+            // Expandable rounded text bar (cleanly hidden until keyboard icon tapped!)
+            AnimatedVisibility(visible = showKeyboard) {
+                Row(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(accent.copy(alpha = if (typed.isBlank()) 0.25f else 1f))
-                        .clickable(enabled = typed.isNotBlank()) {
-                            onSubmitText(typed)
-                            typed = ""
-                        },
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Send,
-                        contentDescription = "Send",
-                        tint = NexusColors.BgDeep,
-                        modifier = Modifier.size(20.dp)
+                    OutlinedTextField(
+                        value = typed,
+                        onValueChange = { typed = it },
+                        placeholder = {
+                            Text(
+                                "Ask in English, Hindi, or Hinglish…",
+                                fontFamily = AnekFont,
+                                fontSize = 14.sp,
+                                color = NexusColors.InkFaint
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(99.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accent,
+                            unfocusedBorderColor = NexusColors.borderFor(eyeTheme),
+                            focusedContainerColor = NexusColors.Surface,
+                            unfocusedContainerColor = NexusColors.Surface,
+                            focusedTextColor = NexusColors.Ice,
+                            unfocusedTextColor = NexusColors.Ice,
+                            cursorColor = accent
+                        )
                     )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = if (typed.isBlank()) 0.3f else 1f))
+                            .clickable(enabled = typed.isNotBlank()) {
+                                onSubmitText(typed)
+                                typed = ""
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Send,
+                            contentDescription = "Send",
+                            tint = NexusColors.BgDeep,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
         }
@@ -353,17 +420,17 @@ private fun QuickChip(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(NexusColors.Surface)
-            .border(1.dp, accent.copy(0.32f), RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(99.dp))
+            .background(NexusColors.Surface.copy(alpha = 0.78f))
+            .border(1.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(99.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Text(
             text = label,
             fontFamily = AnekFont,
-            fontSize = 11.5.sp,
-            color = accent
+            fontSize = 12.sp,
+            color = accent.copy(alpha = 0.94f)
         )
     }
 }
