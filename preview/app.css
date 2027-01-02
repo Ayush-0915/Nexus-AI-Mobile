@@ -980,6 +980,146 @@ body.fullscreen .phone-screen { border-radius: 0; }
 .fg-badge { display: none; }
 .floating-globe.seeing .fg-badge { display: none; }
 
+/* Siri / Apple Intelligence iridescent 4-edge screen aura on home screen */
+.siri-edge-glow {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: 44;
+  border-radius: inherit;
+  padding: 4px;
+  background: conic-gradient(from var(--siri-angle, 0deg), #38bdf8, #818cf8, #c084fc, #f472b6, #22d3ee, #38bdf8);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  box-shadow:
+    inset 0 0 38px rgba(56, 189, 248, 0.55),
+    inset 0 0 68px rgba(192, 132, 252, 0.42);
+  opacity: 0.92;
+  animation: siriSpin 3.4s linear infinite;
+}
+.siri-edge-glow::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 42px rgba(56, 189, 248, 0.45),
+    inset 0 0 24px rgba(244, 114, 182, 0.35);
+}
+@property --siri-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+@keyframes siriSpin { to { --siri-angle: 360deg; } }
+
+/* Floating frosted glass Siri capsule right over home screen */
+.siri-sheet {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 170px;
+  z-index: 46;
+  display: grid;
+  gap: 7px;
+  padding: 13px 14px 12px;
+  border-radius: 22px;
+  background: rgba(10, 16, 29, 0.88);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(125, 211, 252, 0.44);
+  box-shadow:
+    0 20px 54px rgba(0, 0, 0, 0.65),
+    0 0 32px rgba(139, 92, 246, 0.28);
+}
+.siri-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.siri-state {
+  font-family: "Oxanium", sans-serif;
+  font-size: 9.5px;
+  letter-spacing: 1.5px;
+  color: #7dd3fc;
+}
+.siri-close {
+  border: none;
+  background: transparent;
+  color: var(--ink-dim);
+  font-size: 14px;
+  cursor: pointer;
+  padding: 0 3px;
+}
+.siri-user {
+  font-size: 12.5px;
+  color: #9bb0c2;
+  line-height: 1.3;
+}
+.siri-reply {
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--ice);
+  line-height: 1.32;
+  max-height: 86px;
+  overflow: hidden;
+}
+.siri-wave {
+  width: 100%;
+  height: 30px;
+  display: block;
+}
+.siri-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.siri-btn {
+  border: 1px solid rgba(125, 211, 252, 0.34);
+  background: rgba(16, 26, 43, 0.9);
+  color: var(--ice);
+  border-radius: 999px;
+  padding: 7px 11px;
+  font-family: "Oxanium", sans-serif;
+  font-size: 10.5px;
+  letter-spacing: 0.6px;
+  cursor: pointer;
+}
+.siri-btn.primary {
+  flex: 1;
+  background: linear-gradient(90deg, #38bdf8, #a78bfa);
+  color: #05070b;
+  font-weight: 700;
+  border-color: transparent;
+}
+.siri-input-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.siri-input-row input {
+  flex: 1;
+  background: rgba(15, 22, 33, 0.95);
+  border: 1px solid rgba(125, 211, 252, 0.35);
+  color: var(--ice);
+  font-family: "Anek", sans-serif;
+  font-size: 13px;
+  padding: 8px 11px;
+  border-radius: 999px;
+  outline: none;
+}
+
+.floating-globe.siri-active {
+  background: radial-gradient(circle at 32% 28%, #fdf2f8 0%, #c084fc 30%, #38bdf8 62%, #0b132b 100%);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.56),
+    0 0 34px rgba(192, 132, 252, 0.72),
+    0 0 58px rgba(56, 189, 248, 0.48),
+    inset 0 2px 12px rgba(255, 255, 255, 0.72);
+  transform: scale(1.08);
+}
+
 .globe-menu {
   position: absolute; left: 18px; right: 18px; bottom: 182px; z-index: 47;
   display: grid; gap: 8px; padding: 13px 14px;

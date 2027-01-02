@@ -818,6 +818,7 @@ function setVoiceState(v, engineLabel, amp = state.amplitude) {
   $("talkBtn").classList.toggle("listening", v === "LISTENING");
   $("talkBtn").classList.toggle("hands-free", state.handsFree);
   if ($("edgeGlow")) $("edgeGlow").classList.toggle("active", ["LISTENING", "THINKING", "SPEAKING"].includes(v));
+  syncSiriOverlay();
 }
 
 // --- Live Weather (Open-Meteo keyless), Optional Web Search & Comms Confirm/Cancel Guard ---
@@ -960,10 +961,12 @@ function renderConfirmCard() {
   if (!card) return;
   const p = state.pendingAction;
   card.classList.toggle("hidden", !p);
+  if ($("siriConfirmRow")) $("siriConfirmRow").classList.toggle("hidden", !p);
   if (!p) return;
   $("confirmChannel").textContent = `CONFIRM ${p.channel}`;
   $("confirmTargetMeta").textContent = "Preview Guard";
   $("confirmBody").textContent = p.message ? `${p.target}: "${p.message}"` : `Dial ${p.target}`;
+  syncSiriOverlay();
 }
 
 function executePendingAction() {
@@ -2483,7 +2486,103 @@ const homeOverlay = $("homeOverlay");
 const floatingGlobe = $("floatingGlobe");
 const globeMenu = $("globeMenu");
 const fgBadge = $("fgBadge");
+const siriEdgeGlow = $("siriEdgeGlow");
+const siriSheet = $("siriSheet");
+const siriWaveCanvas = $("siriWaveCanvas");
 let seeingScreen = false;
+let siriOpen = false;
+let siriWaveRaf = null;
+let siriWavePhase = 0;
+
+function drawSiriWave() {
+  if (!siriOpen || !siriWaveCanvas) { siriWaveRaf = null; return; }
+  const c = siriWaveCanvas.getContext("2d");
+  const w = siriWaveCanvas.width, h = siriWaveCanvas.height, mid = h / 2;
+  c.clearRect(0, 0, w, h);
+  const active = ["LISTENING", "SPEAKING", "THINKING"].includes(state.voiceState);
+  siriWavePhase += active ? 0.14 : 0.04;
+  const amp = active ? Math.max(0.28, state.amplitude) : 0.12;
+  const ribbons = [
+    ["#38bdf8", 1.0, 0],
+    ["#a78bfa", 0.78, 1.8],
+    ["#f472b6", 0.62, 3.6],
+  ];
+  ribbons.forEach(([col, scale, off], idx) => {
+    const grad = c.createLinearGradient(0, 0, w, 0);
+    grad.addColorStop(0, "transparent");
+    grad.addColorStop(0.5, col);
+    grad.addColorStop(1, "transparent");
+    c.strokeStyle = grad;
+    c.lineWidth = 3.2 - idx * 0.6;
+    c.globalAlpha = active ? 0.92 : 0.45;
+    c.beginPath();
+    for (let i = 0; i <= 56; i++) {
+      const u = i / 56;
+      const x = u * w;
+      const env = Math.sin(u * Math.PI);
+      const y = mid + Math.sin(u * 10 + siriWavePhase * (1.2 + idx * 0.35) + off) * (mid * 0.85 * env * scale * amp);
+      if (i === 0) c.moveTo(x, y);
+      else c.lineTo(x, y);
+    }
+    c.stroke();
+  });
+  c.globalAlpha = 1;
+  siriWaveRaf = requestAnimationFrame(drawSiriWave);
+}
+
+function syncSiriOverlay() {
+  if (!siriSheet) return;
+  const active = ["LISTENING", "SPEAKING", "THINKING"].includes(state.voiceState);
+  floatingGlobe?.classList.toggle("siri-active", siriOpen || active);
+  if (!siriOpen) return;
+  if ($("siriStateLabel")) {
+    $("siriStateLabel").textContent = state.pendingAction
+      ? `CONFIRM ${state.pendingAction.channel}`
+      : `NEXUS · ${state.voiceState}`;
+  }
+  const uText = $("userQuote")?.classList.contains("hidden") ? "" : $("userQuote")?.textContent?.trim();
+  if ($("siriUserLine")) {
+    $("siriUserLine").textContent = uText || "";
+    $("siriUserLine").classList.toggle("hidden", !uText);
+  }
+  if ($("siriReplyLine")) {
+    $("siriReplyLine").textContent = $("caption")?.textContent || "Listening…";
+  }
+  if ($("siriConfirmRow")) $("siriConfirmRow").classList.toggle("hidden", !state.pendingAction);
+  if ($("siriMicBtn")) {
+    $("siriMicBtn").textContent = state.voiceState === "LISTENING"
+      ? "● STOP"
+      : state.voiceState === "SPEAKING"
+        ? "⚡ INTERRUPT"
+        : "🎙 LISTEN";
+  }
+}
+
+function openSiriOverlay(startVoice = true) {
+  siriOpen = true;
+  globeMenu?.classList.add("hidden");
+  siriEdgeGlow?.classList.remove("hidden");
+  siriSheet?.classList.remove("hidden");
+  syncSiriOverlay();
+  if (!siriWaveRaf) siriWaveRaf = requestAnimationFrame(drawSiriWave);
+  if (startVoice) {
+    playCue("wake");
+    toggleTalk();
+  }
+}
+
+function closeSiriOverlay(stopListening = true) {
+  siriOpen = false;
+  siriEdgeGlow?.classList.add("hidden");
+  siriSheet?.classList.add("hidden");
+  floatingGlobe?.classList.remove("siri-active");
+  if (stopListening && state.voiceState === "LISTENING") {
+    state.handsFree = false;
+    stopVoice();
+    setVoiceState("IDLE", "Idle · Ready", 0);
+  }
+}
+
 function updateHomeClock() {
   if (!$("homeTime")) return;
   const now = new Date();
@@ -2507,6 +2606,7 @@ function setMiniGlobeMode(on) {
   homeOverlay?.classList.toggle("hidden", !on);
   floatingGlobe?.classList.toggle("hidden", !on);
   globeMenu?.classList.add("hidden");
+  if (!on) closeSiriOverlay(false);
   if (on) { updateHomeClock(); updateGlobeUi(); playCue("shift"); }
   else { playCue("activate"); }
 }
@@ -2524,6 +2624,32 @@ placeGlobeCorner(store.get("nexus.globeCorner", "br"));
 if ($("minimizeHomeBtn")) $("minimizeHomeBtn").onclick = () => setMiniGlobeMode(true);
 if ($("miniGlobeModeBtn")) $("miniGlobeModeBtn").onclick = () => setMiniGlobeMode(homeOverlay.classList.contains("hidden"));
 if ($("homeOpenNexusBtn")) $("homeOpenNexusBtn").onclick = () => setMiniGlobeMode(false);
+if ($("siriCloseBtn")) $("siriCloseBtn").onclick = () => closeSiriOverlay(true);
+if ($("siriMicBtn")) $("siriMicBtn").onclick = () => { toggleTalk(); syncSiriOverlay(); };
+if ($("siriOpenHudBtn")) $("siriOpenHudBtn").onclick = () => {
+  closeSiriOverlay(false);
+  setMiniGlobeMode(false);
+  document.querySelector('[data-tab="cockpit"]')?.click();
+};
+if ($("siriCancelBtn")) $("siriCancelBtn").onclick = cancelPendingAction;
+if ($("siriConfirmBtn")) $("siriConfirmBtn").onclick = executePendingAction;
+if ($("siriTypeToggleBtn")) $("siriTypeToggleBtn").onclick = () => {
+  const f = $("siriInputForm");
+  const open = f?.classList.toggle("hidden") === false;
+  if (open) $("siriInput")?.focus();
+};
+if ($("siriInputForm")) $("siriInputForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const v = $("siriInput").value.trim();
+  if (!v) return;
+  $("siriInput").value = "";
+  await handleSubmit(v, false);
+  syncSiriOverlay();
+};
+if ($("siriAskBtn")) $("siriAskBtn").onclick = async () => {
+  await handleSubmit("What is currently shown on my phone home screen (Clock + apps: WhatsApp, YouTube, Chrome, Notes, PDFs, Gallery, Classroom, Nexus AI)? Suggest one quick helpful action.", false, "👁 Ask about current screen");
+  syncSiriOverlay();
+};
 if ($("gmOpenHudBtn")) $("gmOpenHudBtn").onclick = () => {
   setMiniGlobeMode(false);
   document.querySelector('[data-tab="cockpit"]')?.click();
@@ -2534,22 +2660,32 @@ if ($("gmToggleScreenBtn")) $("gmToggleScreenBtn").onclick = () => {
   playCue(seeingScreen ? "activate" : "dismiss");
 };
 if ($("gmAskScreenBtn")) $("gmAskScreenBtn").onclick = () => {
-  setMiniGlobeMode(false);
-  document.querySelector('[data-tab="chat"]')?.click();
+  openSiriOverlay(false);
   handleSubmit("What is currently shown on my phone home screen (Clock + apps: WhatsApp, YouTube, Chrome, Notes, PDFs, Gallery, Classroom, Nexus AI)? Suggest one quick helpful action.", false, "👁 Ask about current screen");
 };
 if (floatingGlobe) {
   let gDrag = null;
+  let holdTimer = null;
+  let held = false;
   floatingGlobe.addEventListener("pointerdown", (e) => {
     const shell = $("phoneShell").getBoundingClientRect();
     const r = floatingGlobe.getBoundingClientRect();
+    held = false;
     gDrag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, shell, moved: false };
     floatingGlobe.setPointerCapture(e.pointerId);
+    holdTimer = setTimeout(() => {
+      if (gDrag && !gDrag.moved) {
+        held = true;
+        globeMenu?.classList.toggle("hidden");
+        updateGlobeUi();
+      }
+    }, 520);
   });
   floatingGlobe.addEventListener("pointermove", (e) => {
     if (!gDrag || e.pointerId !== gDrag.id) return;
     if (!gDrag.moved && Math.hypot(e.clientX - gDrag.x0, e.clientY - gDrag.y0) < 6) return;
     gDrag.moved = true;
+    if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
     floatingGlobe.classList.add("dragging");
     globeMenu?.classList.add("hidden");
     const sr = $("phoneShell").querySelector(".phone-screen").getBoundingClientRect();
@@ -2559,13 +2695,16 @@ if (floatingGlobe) {
     floatingGlobe.style.right = ""; floatingGlobe.style.bottom = "";
   });
   const endGlobeDrag = (e) => {
+    if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
     if (!gDrag || e.pointerId !== gDrag.id) return;
     const moved = gDrag.moved;
     gDrag = null;
     floatingGlobe.classList.remove("dragging");
+    if (held) return;
     if (!moved) {
-      globeMenu?.classList.toggle("hidden");
-      updateGlobeUi();
+      // Tap globe -> instant Siri-style voice overlay right over home screen!
+      if (!siriOpen) openSiriOverlay(true);
+      else toggleTalk();
       return;
     }
     const sr = $("phoneShell").querySelector(".phone-screen").getBoundingClientRect();

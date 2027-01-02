@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#070a0f" />
   <title>Nexus AI · Mobile Android Preview</title>
   <link rel="icon" href="assets/nexus-logo.png" />
-  <link rel="stylesheet" href="app.css?v=21" />
+  <link rel="stylesheet" href="app.css?v=22" />
 </head>
 <body data-theme="ice">
   <div class="blueprint-grid" aria-hidden="true"></div>
@@ -257,7 +257,35 @@
             <div class="home-app"><span class="ha-ico ha-cl">S</span><small>Classroom</small></div>
             <button id="homeOpenNexusBtn" type="button" class="home-app home-app-btn"><span class="ha-ico ha-nx">◉</span><small>Nexus AI</small></button>
           </div>
-          <div class="home-tip">Nexus AI is minimized to the corner globe. Drag it to any corner or tap it for controls.</div>
+          <div class="home-tip">Tap the globe anytime to talk like <strong>Siri</strong> right over the home screen. Drag to any corner, or hold for quick menu.</div>
+        </div>
+
+        <!-- SIRI-STYLE IRIDESCENT 4-EDGE GLOW (over home screen when globe invoked) -->
+        <div id="siriEdgeGlow" class="siri-edge-glow hidden" aria-hidden="true"></div>
+
+        <!-- SIRI-STYLE FLOATING VOICE CAPSULE (stays right on top of home screen!) -->
+        <div id="siriSheet" class="siri-sheet hidden" role="dialog" aria-label="Nexus Siri voice overlay">
+          <div class="siri-head">
+            <span id="siriStateLabel" class="siri-state">NEXUS · READY</span>
+            <button id="siriCloseBtn" type="button" class="siri-close" title="Close overlay">✕</button>
+          </div>
+          <div id="siriUserLine" class="siri-user hidden"></div>
+          <div id="siriReplyLine" class="siri-reply">Tap mic or speak…</div>
+          <canvas id="siriWaveCanvas" width="320" height="36" class="siri-wave" aria-hidden="true"></canvas>
+          <div id="siriConfirmRow" class="confirm-actions hidden">
+            <button id="siriCancelBtn" type="button" class="pill-btn muted">CANCEL</button>
+            <button id="siriConfirmBtn" type="button" class="confirm-send-btn">CONFIRM</button>
+          </div>
+          <div class="siri-actions">
+            <button id="siriMicBtn" type="button" class="siri-btn primary">🎙 LISTEN</button>
+            <button id="siriTypeToggleBtn" type="button" class="siri-btn" title="Type on home screen">⌨</button>
+            <button id="siriAskBtn" type="button" class="siri-btn" title="Ask about screen">👁</button>
+            <button id="siriOpenHudBtn" type="button" class="siri-btn" title="Open full HUD">↗</button>
+          </div>
+          <form id="siriInputForm" class="siri-input-row hidden">
+            <input id="siriInput" type="text" placeholder="Ask weather, time, WhatsApp…" autocomplete="off" />
+            <button type="submit" class="send-btn">➤</button>
+          </form>
         </div>
 
         <!-- DRAGGABLE FLOATING CORNER GLOBE (visible in normal phone home screen preview) -->
@@ -293,6 +321,6 @@
       </div>
     </div>
   </div>
-  <script type="module" src="app.js?v=25"></script>
+  <script type="module" src="app.js?v=26"></script>
 </body>
 </html>
