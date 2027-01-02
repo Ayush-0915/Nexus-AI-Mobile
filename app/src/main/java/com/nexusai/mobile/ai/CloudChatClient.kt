@@ -82,14 +82,19 @@ class CloudChatClient(private val prefs: SecurePrefs) {
             }
             put(JSONObject().put("role", "user").put("content", userPrompt))
         }
-        val body = JSONObject()
+        val isGroqReasoning = provider.id == "groq" &&
+            Regex("gpt-oss|qwen|deepseek|r1", RegexOption.IGNORE_CASE).containsMatchIn(model)
+        val bodyObj = JSONObject()
             .put("model", model)
             .put("messages", messages)
-            .put("max_tokens", 1024)
-            .toString()
+            .put("max_tokens", if (isGroqReasoning) 1536 else 1024)
+            .apply {
+                if (isGroqReasoning) put("reasoning_effort", "medium")
+            }
+        val body = bodyObj.toString()
 
         var activeModel = model
-        val req = Request.Builder()
+        var req = Request.Builder()
             .url("$base/chat/completions")
             .apply {
                 if (key.isNotEmpty()) header("Authorization", "Bearer $key")
@@ -98,13 +103,29 @@ class CloudChatClient(private val prefs: SecurePrefs) {
             .build()
 
         http.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (resp.code == 404) {
+            var raw = resp.body?.string().orEmpty()
+            var code = resp.code
+            if (code == 400 && isGroqReasoning) {
+                val noEffortBody = JSONObject(body).apply { remove("reasoning_effort") }.toString()
+                req = Request.Builder()
+                    .url("$base/chat/completions")
+                    .apply { if (key.isNotEmpty()) header("Authorization", "Bearer $key") }
+                    .post(noEffortBody.toRequestBody(jsonType))
+                    .build()
+                http.newCall(req).execute().use { r2 ->
+                    raw = r2.body?.string().orEmpty()
+                    code = r2.code
+                }
+            }
+            if (code == 404) {
                 val live = discoverLiveModel(provider.id, base, key)
                 if (live != null && live != activeModel) {
                     activeModel = live
                     prefs.setModel(provider.id, live)
-                    val retryBody = JSONObject(body).put("model", live).toString()
+                    val retryBody = JSONObject(body).apply {
+                        put("model", live)
+                        remove("reasoning_effort")
+                    }.toString()
                     val retryReq = Request.Builder()
                         .url("$base/chat/completions")
                         .apply {
@@ -121,8 +142,8 @@ class CloudChatClient(private val prefs: SecurePrefs) {
                     }
                 }
             }
-            if (!resp.isSuccessful) {
-                error(explainError(provider.name, resp.code, raw))
+            if (code !in 200..299) {
+                error(explainError(provider.name, code, raw))
             }
             return extractChoiceText(provider.name, raw)
         }
@@ -133,9 +154,12 @@ class CloudChatClient(private val prefs: SecurePrefs) {
         val choices = json.optJSONArray("choices")
             ?: error("$providerName returned no answer.")
         if (choices.length() == 0) error("$providerName returned an empty response.")
-        val content = choices.getJSONObject(0)
+        val rawContent = choices.getJSONObject(0)
             .getJSONObject("message")
             .optString("content", "")
+        // Strip internal <think>...</think> reasoning tags so Charon TTS only speaks the clean final answer
+        val content = rawContent
+            .replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "")
             .trim()
         if (content.isEmpty()) error("$providerName returned blank text.")
         return content
@@ -158,10 +182,6 @@ class CloudChatClient(private val prefs: SecurePrefs) {
                     .mapNotNull { data.optJSONObject(it)?.optString("id")?.removePrefix("models/")?.takeIf { s -> s.isNotBlank() } }
                     .filter { providerId == "custom" || !skip.containsMatchIn(it) }
                 when (providerId) {
-                    "gemini" -> ids.firstOrNull { it.equals("gemini-flash-latest", true) }
-                        ?: ids.firstOrNull { Regex("gemini-[3-9].*flash(?!.*lite)", RegexOption.IGNORE_CASE).containsMatchIn(it) }
-                        ?: ids.firstOrNull { Regex("gemini-2\\.5-flash(?!.*lite)", RegexOption.IGNORE_CASE).containsMatchIn(it) }
-                        ?: ids.firstOrNull { it.contains("flash", true) }
                     "groq" -> ids.firstOrNull { Regex("llama.*70b|gpt-oss", RegexOption.IGNORE_CASE).containsMatchIn(it) }
                     "openrouter" -> ids.firstOrNull { it.endsWith(":free", true) }
                     "openai" -> ids.firstOrNull { it.contains("mini", true) }

@@ -223,15 +223,7 @@ async function pickLiveModel(base, key, providerId) {
     .map((m) => String(m.id || "").replace(/^models\//, ""))
     .filter((id) => id && (providerId === "custom" || !/embed|whisper|tts|audio|image|imagen|veo|lyria|dall-e|moderation|realtime|transcri|-live|guard|sora|robotics|aqa|computer-use|search/i.test(id)));
   if (!ids.length) return null;
-  if (providerId === "gemini") {
-    return (
-      ids.find((id) => /^gemini-flash-latest$/i.test(id)) ||
-      ids.find((id) => /gemini-[3-9].*flash(?!.*lite)/i.test(id)) ||
-      ids.find((id) => /gemini-2\.5-flash(?!.*lite)/i.test(id)) ||
-      ids.find((id) => /flash/i.test(id)) ||
-      ids[0]
-    );
-  }
+  // Note: Gemini is hard-locked strictly to Charon TTS voice ONLY (never chat/reasoning).
   if (providerId === "groq") return ids.find((id) => /llama.*70b|gpt-oss/i.test(id)) || ids[0];
   if (providerId === "openrouter") return ids.find((id) => /:free$/i.test(id)) || ids[0];
   if (providerId === "openai") return ids.find((id) => /mini/i.test(id)) || ids[0];
@@ -264,21 +256,22 @@ async function callAi(prompt) {
     .slice(-8)
     .map((m) => ({ role: m.role, content: m.text }));
 
-  const sendOnce = async (targetModel, includeEffort = p.id === "gemini") => {
-    setVoiceState("THINKING", `Calling ${targetModel}…`, 0.28);
+  const sendOnce = async (targetModel, includeEffort = true) => {
+    setVoiceState("THINKING", `Groq · ${targetModel}…`, 0.28);
+    const isGroqReasoning = p.id === "groq" && /gpt-oss|qwen|deepseek|r1/i.test(targetModel);
     const body = {
       model: targetModel,
-      max_tokens: 700,
+      max_tokens: isGroqReasoning ? 1536 : 900,
       messages: [{ role: "system", content: buildSystemPrompt() }, ...history, { role: "user", content: prompt }],
     };
-    if (includeEffort && p.id === "gemini") body.reasoning_effort = "low";
+    if (includeEffort && isGroqReasoning) body.reasoning_effort = "medium";
     let resp = await fetchWithTimeout(`${base}/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify(body),
     }, 15000);
     // Some models reject reasoning_effort; retry cleanly without it
-    if (resp.status === 400 && includeEffort) {
+    if (resp.status === 400 && includeEffort && isGroqReasoning) {
       delete body.reasoning_effort;
       resp = await fetchWithTimeout(`${base}/chat/completions`, {
         method: "POST",
@@ -304,8 +297,8 @@ async function callAi(prompt) {
     const candidates = [];
     const live = await pickLiveModel(base, key, p.id).catch(() => null);
     if (live && live !== model) candidates.push(live);
-    if (p.id === "gemini") {
-      for (const fallback of ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"]) {
+    if (p.id === "groq") {
+      for (const fallback of ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "llama-3.1-8b-instant"]) {
         if (fallback !== model && !candidates.includes(fallback)) candidates.push(fallback);
       }
     }
@@ -335,7 +328,9 @@ async function callAi(prompt) {
   }
 
   const data = await res.json();
-  const text = data.choices?.[0]?.message?.content?.trim();
+  // Strip <think>...</think> reasoning tags so Charon TTS only speaks the clean final answer
+  const rawText = data.choices?.[0]?.message?.content || "";
+  const text = rawText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   if (!text) throw new Error(`${p.name} returned an empty response (${model}). Try sending again.`);
   const secs = ((performance.now() - t0) / 1000).toFixed(1);
   setVoiceState("IDLE", `${model} · ${secs}s`, 0);
