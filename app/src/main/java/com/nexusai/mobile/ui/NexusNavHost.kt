@@ -13,6 +13,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.nexusai.mobile.NexusApp
+import com.nexusai.mobile.SharedPayload
 import com.nexusai.mobile.core.AiProvider
 import com.nexusai.mobile.core.EyeTheme
 import com.nexusai.mobile.core.PcSyncClient
@@ -29,6 +30,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun NexusRoot(
     app: NexusApp,
+    incomingShare: SharedPayload? = null,
+    onShareConsumed: () -> Unit = {},
     onRequestMicPermission: (onGranted: () -> Unit) -> Unit,
     onMinimizeToGlobe: () -> Unit
 ) {
@@ -61,6 +64,13 @@ fun NexusRoot(
         messages = app.chatStore.listRecent(200, searchQuery)
     }
 
+    LaunchedEffect(incomingShare?.id) {
+        if (incomingShare != null) {
+            tab = NexusTab.CHAT
+            app.soundFx.play(SoundFx.Cue.OPEN)
+        }
+    }
+
     NexusTheme(eyeTheme = eyeTheme) {
         Column(modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.weight(1f)) {
@@ -90,6 +100,8 @@ fun NexusRoot(
                     NexusTab.CHAT -> ChatScreen(
                         messages = messages,
                         eyeTheme = eyeTheme,
+                        incomingShare = incomingShare,
+                        onShareConsumed = onShareConsumed,
                         onSearch = { searchQuery = it },
                         onSend = { prompt, display -> app.voiceController.submitText(prompt, fromVoice = false, displayText = display) },
                         onExportMarkdown = { app.chatStore.exportAll(markdown = true) },

@@ -49,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nexusai.mobile.SharedPayload
 import com.nexusai.mobile.core.ChatMessage
 import com.nexusai.mobile.core.DocumentReader
 import com.nexusai.mobile.core.EyeTheme
@@ -68,6 +69,8 @@ import java.util.Locale
 fun ChatScreen(
     messages: List<ChatMessage>,
     eyeTheme: EyeTheme,
+    incomingShare: SharedPayload? = null,
+    onShareConsumed: () -> Unit = {},
     onSearch: (String) -> Unit,
     onSend: (prompt: String, displayText: String?) -> Unit,
     onExportMarkdown: () -> String,
@@ -113,6 +116,25 @@ fun ChatScreen(
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+    }
+
+    LaunchedEffect(incomingShare?.id) {
+        val share = incomingShare ?: return@LaunchedEffect
+        if (share.uri != null) {
+            docStatus = "Reading shared document…"
+            attached = null
+            val res = withContext(Dispatchers.IO) { DocumentReader.read(context, share.uri) }
+            if (res.text != null) {
+                attached = res
+                docStatus = null
+            } else {
+                docStatus = res.error ?: "Could not read shared file."
+            }
+        }
+        if (!share.text.isNullOrBlank()) {
+            draft = share.text
+        }
+        onShareConsumed()
     }
 
     BlueprintBackdrop(eyeTheme = eyeTheme) {
