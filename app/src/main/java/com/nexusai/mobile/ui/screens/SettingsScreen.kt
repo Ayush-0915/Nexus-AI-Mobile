@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -424,6 +425,88 @@ fun SettingsScreen(
                                 Text(t.note, fontFamily = AnekFont, fontSize = 11.5.sp, color = NexusColors.InkDim)
                             }
                         }
+                    }
+                }
+            }
+
+            // Direct GitHub Releases updater & in-app APK installer
+            ChamferGlassCard(eyeTheme = eyeTheme) {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val updateScope = androidx.compose.runtime.rememberCoroutineScope()
+                var checking by remember { mutableStateOf(false) }
+                var downloading by remember { mutableStateOf(false) }
+                var progress by remember { mutableStateOf(0) }
+                var updateInfo by remember { mutableStateOf<com.nexusai.mobile.core.AppUpdater.UpdateInfo?>(null) }
+                var statusText by remember { mutableStateOf("Installed version: v${com.nexusai.mobile.BuildConfig.VERSION_NAME}") }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("APP UPDATES (GITHUB)", fontFamily = OxaniumFont, fontSize = 10.sp, letterSpacing = 1.2.sp, color = accent)
+                    Text(statusText, fontFamily = AnekFont, fontSize = 12.sp, color = if (updateInfo?.isNewer == true) NexusColors.Green else NexusColors.InkDim)
+                    Button(
+                        enabled = !checking && !downloading,
+                        onClick = {
+                            checking = true
+                            statusText = "Checking GitHub Releases…"
+                            updateScope.launch {
+                                val res = com.nexusai.mobile.core.AppUpdater.checkForUpdate(context)
+                                checking = false
+                                res.onSuccess { info ->
+                                    updateInfo = info
+                                    statusText = if (info.isNewer) {
+                                        "Update available: ${info.tag} (${com.nexusai.mobile.core.DocumentReader.formatBytes(info.apkSize)})"
+                                    } else {
+                                        "You have ${info.tag} (latest). Tap below to reinstall if needed."
+                                    }
+                                }.onFailure { err ->
+                                    statusText = "Update check failed: ${err.message}"
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = NexusColors.BgDeep),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (checking) "CHECKING…" else "CHECK FOR UPDATES", fontFamily = OxaniumFont)
+                    }
+                    updateInfo?.let { info ->
+                        Button(
+                            enabled = !downloading,
+                            onClick = {
+                                downloading = true
+                                progress = 0
+                                statusText = "Downloading ${info.apkName}… 0%"
+                                updateScope.launch {
+                                    val res = com.nexusai.mobile.core.AppUpdater.downloadAndInstall(context, info) { pct ->
+                                        progress = pct
+                                        statusText = "Downloading ${info.apkName}… $pct%"
+                                    }
+                                    downloading = false
+                                    res.onSuccess { msg -> statusText = msg }
+                                        .onFailure { err -> statusText = "Install failed: ${err.message}" }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = NexusColors.Green, contentColor = NexusColors.BgDeep),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (downloading) "DOWNLOADING $progress%" else "DOWNLOAD & INSTALL ${info.tag}", fontFamily = OxaniumFont)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .border(1.dp, NexusColors.borderFor(eyeTheme), RoundedCornerShape(6.dp))
+                            .clickable {
+                                val intent = android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(com.nexusai.mobile.core.AppUpdater.RELEASES_URL)
+                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                runCatching { context.startActivity(intent) }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text("Open GitHub Releases Page", fontFamily = AnekFont, fontSize = 12.sp, color = accent)
                     }
                 }
             }
