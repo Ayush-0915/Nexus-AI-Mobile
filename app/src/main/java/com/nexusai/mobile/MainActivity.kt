@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import com.nexusai.mobile.overlay.FloatingGlobeService
 import com.nexusai.mobile.ui.NexusRoot
 import com.nexusai.mobile.voice.SoundFx
+import com.nexusai.mobile.voice.WakeWordService
 
 class MainActivity : ComponentActivity() {
     private var pendingMicAction: (() -> Unit)? = null
@@ -63,6 +64,21 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             )
+        }
+
+        handleWakeIntent(intent, app)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleWakeIntent(intent, application as NexusApp)
+    }
+
+    private fun handleWakeIntent(intent: Intent?, app: NexusApp) {
+        if (intent?.getBooleanExtra(WakeWordService.EXTRA_AUTO_LISTEN, false) != true) return
+        intent.removeExtra(WakeWordService.EXTRA_AUTO_LISTEN)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            app.voiceController.startListening()
         }
     }
 }

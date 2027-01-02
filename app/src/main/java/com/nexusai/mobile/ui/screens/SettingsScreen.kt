@@ -272,6 +272,67 @@ fun SettingsScreen(
                 }
             }
 
+            // Hey Nexus background wake-word listener
+            ChamferGlassCard(eyeTheme = eyeTheme) {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                var wakeOn by remember { mutableStateOf(com.nexusai.mobile.voice.WakeWordService.isRunning || com.nexusai.mobile.voice.WakeWordService.isEnabled(context)) }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("“HEY NEXUS” WAKE WORD", fontFamily = OxaniumFont, fontSize = 10.sp, letterSpacing = 1.2.sp, color = accent)
+                    Text(
+                        "Listens locally in the background (no Groq cost while waiting). Say “Hey Nexus” or “Nexus” — or speak a full action like “Hey Nexus turn on flashlight” without opening the app.",
+                        fontFamily = AnekFont,
+                        fontSize = 12.sp,
+                        color = NexusColors.InkDim
+                    )
+                    Button(
+                        onClick = {
+                            if (wakeOn || com.nexusai.mobile.voice.WakeWordService.isRunning) {
+                                com.nexusai.mobile.voice.WakeWordService.stop(context)
+                                wakeOn = false
+                            } else {
+                                val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                                    context,
+                                    android.Manifest.permission.RECORD_AUDIO
+                                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                if (hasMic) {
+                                    com.nexusai.mobile.voice.WakeWordService.start(context)
+                                    wakeOn = true
+                                } else {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            android.net.Uri.parse("package:${context.packageName}")
+                                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = NexusColors.BgDeep),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (wakeOn) "STOP “HEY NEXUS” LISTENER" else "ENABLE “HEY NEXUS”", fontFamily = OxaniumFont)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .border(1.dp, NexusColors.borderFor(eyeTheme), RoundedCornerShape(6.dp))
+                            .clickable {
+                                val intent = android.content.Intent(
+                                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    android.net.Uri.parse("package:${context.packageName}")
+                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                runCatching { context.startActivity(intent) }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text("Keep active in background (Battery exemption)", fontFamily = AnekFont, fontSize = 12.sp, color = accent)
+                    }
+                }
+            }
+
             // Floating corner globe overlay (over normal Android home screen & other apps)
             ChamferGlassCard(eyeTheme = eyeTheme) {
                 val context = androidx.compose.ui.platform.LocalContext.current

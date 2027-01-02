@@ -18,6 +18,7 @@ import java.io.ByteArrayOutputStream
 import com.nexusai.mobile.core.ChatStore
 import com.nexusai.mobile.core.LanguageGuard
 import com.nexusai.mobile.core.MessageRole
+import com.nexusai.mobile.core.PhoneActions
 import com.nexusai.mobile.core.QuickUtilities
 import com.nexusai.mobile.core.SecurePrefs
 import com.nexusai.mobile.core.VoiceEngine
@@ -189,6 +190,7 @@ class VoiceController(
 
     fun pauseListening() {
         conversationOpen = false
+        WakeWordService.pausedForCapture = false
         mainHandler.removeCallbacks(resumeRunnable)
         stopAll()
         sfx.play(SoundFx.Cue.CLOSE)
@@ -204,6 +206,7 @@ class VoiceController(
 
     fun startListening() {
         stopAll()
+        WakeWordService.pausedForCapture = true
         _ui.update { it.copy(errorText = null, liveCaption = "", assistantCaption = "") }
 
         val hasGroq = prefs.getApiKey("groq").isNotEmpty()
@@ -241,6 +244,7 @@ class VoiceController(
     private fun finishGroqRecording() {
         if (!recordingGroq) return
         recordingGroq = false
+        WakeWordService.pausedForCapture = false
         audioEngine.stopCapture()
         val pcmBytes = synchronized(pcmBuffer) {
             val copy = pcmBuffer.toByteArray()
@@ -566,10 +570,10 @@ class VoiceController(
             chatStore.append(MessageRole.USER, shown, prefs.activeProviderId, prefs.languageMode.id, fromVoice)
             onChatUpdated()
 
-            // Instant offline path (< 5 ms)
-            val quick = QuickUtilities.tryAnswer(text)
+            // Instant offline phone actions & utilities (< 15 ms, zero AI call)
+            val quick = QuickUtilities.tryAnswer(text) ?: PhoneActions.tryHandle(context, text)
             if (quick != null) {
-                chatStore.append(MessageRole.ASSISTANT, quick, "offline", prefs.languageMode.id, fromVoice)
+                chatStore.append(MessageRole.ASSISTANT, quick, "device", prefs.languageMode.id, fromVoice)
                 onChatUpdated()
                 sfx.play(SoundFx.Cue.DONE)
                 val willSpeak = prefs.voiceRepliesEnabled && shouldResume
@@ -577,7 +581,7 @@ class VoiceController(
                     it.copy(
                         state = if (willSpeak) VoiceState.SPEAKING else VoiceState.IDLE,
                         assistantCaption = quick,
-                        activeEngineLabel = if (shouldResume) "Offline utility · Auto-mic" else "Offline utility",
+                        activeEngineLabel = if (shouldResume) "On-device action · Auto-mic" else "On-device action",
                         isDeepReasoning = false
                     )
                 }
