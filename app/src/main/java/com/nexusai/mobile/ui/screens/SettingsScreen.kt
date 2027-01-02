@@ -511,6 +511,64 @@ fun SettingsScreen(
                 }
             }
 
+            // Live Weather & Optional Web Search
+            ChamferGlassCard(eyeTheme = eyeTheme) {
+                var weatherCity by remember { mutableStateOf(prefs.defaultWeatherCity) }
+                var tavilyKey by remember { mutableStateOf(prefs.tavilyApiKey) }
+                var liveSavedMsg by remember { mutableStateOf("") }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("LIVE WEATHER & WEB SEARCH", fontFamily = OxaniumFont, fontSize = 10.sp, letterSpacing = 1.2.sp, color = accent)
+                    Text(
+                        "Weather uses free keyless Open-Meteo for any Indian city. Optional free Tavily key unlocks live news, cricket scores & prices (otherwise DuckDuckGo / Wikipedia fallback is used).",
+                        fontFamily = AnekFont,
+                        fontSize = 12.sp,
+                        color = NexusColors.InkDim
+                    )
+                    OutlinedTextField(
+                        value = weatherCity,
+                        onValueChange = { weatherCity = it; liveSavedMsg = "" },
+                        label = { Text("Default Weather City (e.g., New Delhi, Mumbai)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(6.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accent,
+                            unfocusedBorderColor = NexusColors.borderFor(eyeTheme),
+                            focusedTextColor = NexusColors.Ice,
+                            unfocusedTextColor = NexusColors.Ice
+                        )
+                    )
+                    OutlinedTextField(
+                        value = tavilyKey,
+                        onValueChange = { tavilyKey = it; liveSavedMsg = "" },
+                        label = { Text("Optional Tavily API Key (Live Web Search)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(6.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accent,
+                            unfocusedBorderColor = NexusColors.borderFor(eyeTheme),
+                            focusedTextColor = NexusColors.Ice,
+                            unfocusedTextColor = NexusColors.Ice
+                        )
+                    )
+                    Button(
+                        onClick = {
+                            prefs.defaultWeatherCity = weatherCity
+                            prefs.tavilyApiKey = tavilyKey
+                            liveSavedMsg = "Saved weather city & live search settings."
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = NexusColors.BgDeep),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("SAVE LIVE INFO SETTINGS", fontFamily = OxaniumFont)
+                    }
+                    if (liveSavedMsg.isNotBlank()) Text(liveSavedMsg, fontFamily = AnekFont, fontSize = 12.sp, color = NexusColors.Green)
+                }
+            }
+
             Text(
                 text = "Nexus AI Android v0.1.0 · Zero telemetry · MIT License · Developed by Ayushh",
                 fontFamily = OxaniumFont,

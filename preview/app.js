@@ -87,6 +87,7 @@ let state = {
   handsFree: false,
   handsFreeTimer: null,
   quietRetries: 0,
+  pendingAction: null,
 };
 
 let activeAudio = null;
@@ -819,6 +820,168 @@ function setVoiceState(v, engineLabel, amp = state.amplitude) {
   if ($("edgeGlow")) $("edgeGlow").classList.toggle("active", ["LISTENING", "THINKING", "SPEAKING"].includes(v));
 }
 
+// --- Live Weather (Open-Meteo keyless), Optional Web Search & Comms Confirm/Cancel Guard ---
+const CONFIRM_WORDS = ["yes", "yeah", "confirm", "send", "send it", "call", "go ahead", "ok", "okay", "haan", "ha", "haan bhejo", "bhej do", "bhejo", "kar do", "call karo", "हां", "भेज दो", "कर दो"];
+const CANCEL_WORDS = ["no", "nope", "cancel", "stop", "abort", "dont send", "don't send", "never mind", "nahi", "mat bhejo", "rehne do", "ruko", "नहीं", "मत भेजो", "रुको"];
+
+function wmoText(code) {
+  if (code === 0) return "clear sky";
+  if (code === 1) return "mainly clear";
+  if (code === 2) return "partly cloudy";
+  if (code === 3) return "overcast";
+  if (code === 45 || code === 48) return "foggy";
+  if (code >= 51 && code <= 57) return "light drizzle";
+  if (code >= 61 && code <= 67) return "rain";
+  if (code >= 71 && code <= 77) return "snow";
+  if (code >= 80 && code <= 82) return "rain showers";
+  if (code >= 95) return "thunderstorm";
+  return "clear";
+}
+
+function detectLiveQuery(raw) {
+  const lower = raw.trim().toLowerCase().replace(/[?!.,।]+$/g, "").replace(/\s+/g, " ").trim();
+  const hasWeather = /\b(weather|temperature|temp|forecast|mausam|barish|rain|raining|humidity)\b/.test(lower) || /मौसम|बारिश|तापमान/.test(raw);
+  if (hasWeather) {
+    let city = store.get("nexus.weatherCity", "New Delhi") || "New Delhi";
+    const m1 = lower.match(/^([a-z][a-z ]{1,26}?)\s+(?:ka|ki|ke|mein|me)\s+(?:weather|temperature|temp|forecast|mausam|barish)\b/);
+    const m2 = lower.match(/\b(?:weather|temperature|temp|forecast|rain|raining|humidity)\b.*?\b(?:in|at|for|of)\s+([a-z][a-z ]{1,28})$/);
+    const m3 = lower.match(/^([a-z][a-z ]{1,24}?)\s+(?:weather|temperature|temp|forecast)$/);
+    if (m1 && !["aaj", "abhi", "kal", "today", "now", "tomorrow"].includes(m1[1].trim())) city = m1[1].trim();
+    else if (m2) city = m2[1].replace(/\s+(today|tomorrow|now|right now|please|tonight)$/i, "").trim();
+    else if (m3 && !["what", "whats", "what's", "how", "is", "the", "aaj", "abhi", "kal"].includes(m3[1].trim())) city = m3[1].replace(/^(today|tomorrow|current|live|aaj|abhi)\s+/i, "").trim();
+    return { kind: "weather", city };
+  }
+  const sPrefix = lower.match(/^(?:search(?: the web)?(?: for)?|google|look up|web search|find online)\s+(.+)$/);
+  if (sPrefix) return { kind: "search", query: sPrefix[1].trim() };
+  if (/\b(latest news|today'?s news|breaking news|cricket score|ipl score|live score|match score|stock price|share price|gold price|silver price|bitcoin price|btc price|petrol price|diesel price|usd to inr|dollar rate|who won|election result)\b/.test(lower)) {
+    return { kind: "search", query: raw.trim().replace(/[?!.]+$/, "") };
+  }
+  return null;
+}
+
+async function fetchLiveWeather(city, raw) {
+  const geoRes = await fetchWithTimeout(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=en&format=json`, {}, 8000);
+  if (!geoRes.ok) throw new Error(`Weather lookup failed (HTTP ${geoRes.status}).`);
+  const geo = await geoRes.json();
+  const hit = geo.results?.[0];
+  if (!hit) throw new Error(`Couldn't find weather location for "${city}".`);
+  const wxRes = await fetchWithTimeout(
+    `https://api.open-meteo.com/v1/forecast?latitude=${hit.latitude}&longitude=${hit.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Asia%2FKolkata&forecast_days=1`,
+    {},
+    8000
+  );
+  if (!wxRes.ok) throw new Error(`Weather forecast unavailable (HTTP ${wxRes.status}).`);
+  const wx = await wxRes.json();
+  const temp = Math.round(wx.current.temperature_2m);
+  const feels = Math.round(wx.current.apparent_temperature);
+  const hum = wx.current.relative_humidity_2m;
+  const cond = wmoText(wx.current.weather_code);
+  const hi = Math.round(wx.daily?.temperature_2m_max?.[0] ?? temp);
+  const lo = Math.round(wx.daily?.temperature_2m_min?.[0] ?? temp);
+  const rain = wx.daily?.precipitation_probability_max?.[0] ?? 0;
+  if (/[\u0900-\u097F]/.test(raw)) {
+    return `${hit.name} में अभी तापमान ${temp}°C है (महसूस ${feels}°C)। अधिकतम ${hi}°C, न्यूनतम ${lo}°C${rain > 0 ? `, बारिश की संभावना ${rain}%` : ""}।`;
+  }
+  return `In ${hit.name} right now, it's ${temp}°C and ${cond} (feels like ${feels}°C). High ${hi}°C, low ${lo}°C${rain > 0 ? `, rain chance ${rain}%` : ""}, humidity ${hum}%.`;
+}
+
+async function fetchLiveSearch(query) {
+  const tavilyKey = store.get("nexus.key.tavily", "").trim();
+  if (tavilyKey) {
+    try {
+      const r = await fetchWithTimeout("https://api.tavily.com/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_key: tavilyKey, query, search_depth: "basic", max_results: 4, include_answer: true }),
+      }, 9000);
+      if (r.ok) {
+        const d = await r.json();
+        const lines = [];
+        if (d.answer) lines.push(`Summary: ${d.answer}`);
+        for (const item of (d.results || []).slice(0, 4)) {
+          if (item.content) lines.push(`- ${item.title}: ${item.content.slice(0, 220)}`);
+        }
+        if (lines.length) return { context: lines.join("\n"), fallback: d.answer || lines[0], source: "Tavily · Live Search" };
+      }
+    } catch {}
+  }
+  // Keyless Wikipedia summary fallback (CORS-friendly for localhost preview)
+  try {
+    const slug = encodeURIComponent(query.replace(/^(who is|what is|tell me about)\s+/i, "").trim().replace(/\s+/g, "_"));
+    const wr = await fetchWithTimeout(`https://en.wikipedia.org/api/rest_v1/page/summary/${slug}`, {}, 7000);
+    if (wr.ok) {
+      const wd = await wr.json();
+      if (wd.extract && wd.type !== "disambiguation") {
+        return { context: `${wd.title}: ${wd.extract.slice(0, 380)}`, fallback: wd.extract.slice(0, 240), source: "Wikipedia · Live" };
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function parseCommCommand(raw) {
+  const c = raw.trim().replace(/[.!?।]+$/g, "").trim();
+  let m;
+  if ((m = c.match(/^(?:send\s+)?(?:a\s+)?whatsapp(?:\s+message)?\s+(?:to\s+)?([^,:]+?)(?:\s+(?:saying|that|message|:)|,)\s+(.+)$/i)) ||
+      (m = c.match(/^whatsapp\s+(mom|dad|mama|papa|mummy|bhai|didi|sis|bro|\+?[0-9][0-9\s-]{6,}|[a-z]+)\s+(.+)$/i)) ||
+      (m = c.match(/^(.+?)\s+ko\s+whatsapp(?:\s+message)?\s+(?:karo|bhejo|send\s+karo)(?:\s+(?:ki|saying|:))?\s*(.+)$/i))) {
+    return { channel: "WHATSAPP", target: m[1].trim(), message: m[2].trim() };
+  }
+  if ((m = c.match(/^(?:send\s+)?(?:an?\s+)?(?:sms|text|message)(?:\s+to)?\s+([^,:]+?)(?:\s+(?:saying|that|:)|,)\s+(.+)$/i)) ||
+      (m = c.match(/^(?:text|sms)\s+(mom|dad|mama|papa|mummy|bhai|didi|sis|bro|\+?[0-9][0-9\s-]{6,}|[a-z]+)\s+(.+)$/i)) ||
+      (m = c.match(/^(.+?)\s+ko\s+(?:sms|message|msg)\s+(?:karo|bhejo|send\s+karo)(?:\s+(?:ki|saying|:))?\s*(.+)$/i))) {
+    return { channel: "SMS", target: m[1].trim(), message: m[2].trim() };
+  }
+  if ((m = c.match(/^(?:call|phone|dial|ring)\s+(.+)$/i)) && !/^back\b/i.test(m[1].trim())) {
+    return { channel: "CALL", target: m[1].trim(), message: "" };
+  }
+  if ((m = c.match(/^(.+?)\s+ko\s+(?:call|phone)\s+(?:karo|lagao|laga\s+do)$/i))) {
+    return { channel: "CALL", target: m[1].trim(), message: "" };
+  }
+  return null;
+}
+
+function renderConfirmCard() {
+  const card = $("confirmCard");
+  if (!card) return;
+  const p = state.pendingAction;
+  card.classList.toggle("hidden", !p);
+  if (!p) return;
+  $("confirmChannel").textContent = `CONFIRM ${p.channel}`;
+  $("confirmTargetMeta").textContent = "Preview Guard";
+  $("confirmBody").textContent = p.message ? `${p.target}: "${p.message}"` : `Dial ${p.target}`;
+}
+
+function executePendingAction() {
+  const p = state.pendingAction;
+  if (!p) return;
+  state.pendingAction = null;
+  renderConfirmCard();
+  const digits = p.target.replace(/\D/g, "");
+  if (p.channel === "WHATSAPP" && digits.length >= 10) {
+    const num = digits.length === 10 ? `91${digits}` : digits;
+    window.open(`https://api.whatsapp.com/send?phone=${num}&text=${encodeURIComponent(p.message)}`, "_blank", "noopener");
+  }
+  const msg = p.channel === "CALL"
+    ? `Ready to call ${p.target} (on Android APK, looks up contacts & dials).`
+    : `Confirmed ${p.channel} to ${p.target}${p.message ? `: "${p.message}"` : ""} (full contact lookup & native launch run on Android APK).`;
+  addMsg("assistant", msg, "device");
+  playCue("done");
+  $("caption").textContent = msg;
+  setVoiceState("IDLE", "Action confirmed", 0);
+  if (state.handsFree) speak(msg, true);
+}
+
+function cancelPendingAction() {
+  if (!state.pendingAction) return;
+  state.pendingAction = null;
+  renderConfirmCard();
+  playCue("dismiss");
+  $("caption").textContent = "Cancelled.";
+  setVoiceState("IDLE", state.handsFree ? "AUTO-MIC · LISTENING NEXT" : "Cancelled", 0);
+  if (state.handsFree) resumeHandsFree(380);
+}
+
 async function handleSubmit(raw, fromVoice = false, displayText = null) {
   const text = raw.trim();
   if (!text) {
@@ -827,6 +990,18 @@ async function handleSubmit(raw, fromVoice = false, displayText = null) {
   }
   const shown = displayText || text;
   const norm = shown.toLowerCase().replace(/[^a-z\u0900-\u097F0-9 ]/g, "").trim();
+
+  // Safety-first spoken Confirm / Cancel guard for Call / SMS / WhatsApp
+  if (state.pendingAction) {
+    if (CONFIRM_WORDS.some((w) => norm === w || norm.startsWith(w + " "))) {
+      executePendingAction();
+      return;
+    }
+    if (CANCEL_WORDS.some((w) => norm === w || norm.startsWith(w + " "))) {
+      cancelPendingAction();
+      return;
+    }
+  }
 
   if (fromVoice && PAUSE_PHRASES.some((p) => norm === p || norm.startsWith(p + " "))) {
     state.handsFree = false;
@@ -846,6 +1021,24 @@ async function handleSubmit(raw, fromVoice = false, displayText = null) {
   addMsg("user", shown, state.provider);
 
   const shouldResume = fromVoice || state.handsFree;
+
+  // 1. Voice Call / SMS / WhatsApp (always guarded with Confirm / Cancel)
+  const comm = parseCommCommand(text);
+  if (comm) {
+    state.pendingAction = comm;
+    renderConfirmCard();
+    const prompt = comm.channel === "CALL"
+      ? `Call ${comm.target}? Say Confirm to dial, or Cancel.`
+      : `Send ${comm.channel} to ${comm.target}: "${comm.message}". Say Confirm or Cancel.`;
+    addMsg("assistant", prompt, "device");
+    playCue("panel");
+    $("caption").textContent = prompt;
+    setVoiceState("IDLE", `Confirm ${comm.channel}`, 0);
+    await speak(prompt, shouldResume);
+    return;
+  }
+
+  // 2. Offline utilities (<5ms)
   const quick = tryQuickUtility(text);
   if (quick) {
     addMsg("assistant", quick, "offline");
@@ -855,6 +1048,49 @@ async function handleSubmit(raw, fromVoice = false, displayText = null) {
     if (shouldResume) await speak(quick, true);
     return;
   }
+
+  // 3. Live Weather (keyless Open-Meteo) & Optional Web Search (Tavily / Wikipedia)
+  const liveQ = detectLiveQuery(text);
+  if (liveQ) {
+    try {
+      if (liveQ.kind === "weather") {
+        setVoiceState("THINKING", "Open-Meteo · Live weather…", 0.25);
+        const wxText = await fetchLiveWeather(liveQ.city, text);
+        addMsg("assistant", wxText, "open-meteo");
+        playCue("done");
+        $("caption").textContent = wxText;
+        setVoiceState("IDLE", "Open-Meteo · Live", 0);
+        await speak(wxText, shouldResume);
+        return;
+      }
+      if (liveQ.kind === "search") {
+        setVoiceState("THINKING", "Searching live web…", 0.25);
+        const hit = await fetchLiveSearch(liveQ.query);
+        if (hit) {
+          let reply = hit.fallback;
+          if (getKey(state.provider === "gemini" ? "groq" : state.provider).trim()) {
+            reply = await callAi(`Answer concisely using ONLY these live web search results:\n${hit.context}\n\nQuestion: ${text}`).catch(() => hit.fallback);
+          }
+          addMsg("assistant", reply, hit.source);
+          playCue("done");
+          $("caption").textContent = reply;
+          setVoiceState("IDLE", hit.source, 0);
+          await speak(reply, shouldResume);
+          return;
+        }
+      }
+    } catch (err) {
+      if (liveQ.kind === "weather") {
+        playCue("warning");
+        $("caption").textContent = err.message;
+        setVoiceState("ERROR", "Weather error", 0);
+        if (shouldResume) resumeHandsFree(900);
+        return;
+      }
+    }
+  }
+
+  // 4. Groq LLM reply (Gemini strictly TTS-only)
 
   try {
     const reply = await callAi(text);
@@ -2333,6 +2569,20 @@ $("saveKeyBtn").onclick = () => {
   $("savedMsg").textContent = `Saved ${state.provider} locally.`;
   playCue("done");
 };
+if ($("confirmSendBtn")) $("confirmSendBtn").onclick = executePendingAction;
+if ($("confirmCancelBtn")) $("confirmCancelBtn").onclick = cancelPendingAction;
+if ($("weatherCityInput")) $("weatherCityInput").value = store.get("nexus.weatherCity", "New Delhi");
+if ($("tavilyKeyInput")) $("tavilyKeyInput").value = store.get("nexus.key.tavily", "");
+if ($("saveLiveBtn")) {
+  $("saveLiveBtn").onclick = () => {
+    const city = $("weatherCityInput").value.trim() || "New Delhi";
+    const tKey = $("tavilyKeyInput").value.trim();
+    store.set("nexus.weatherCity", city);
+    store.set("nexus.key.tavily", tKey);
+    $("liveSavedMsg").textContent = `Saved default city (${city})${tKey ? " & Tavily search key." : "."}`;
+    playCue("done");
+  };
+}
 if ($("saveCharonKeyBtn")) {
   $("saveCharonKeyBtn").onclick = () => {
     const k = $("charonKeyInput").value.trim();

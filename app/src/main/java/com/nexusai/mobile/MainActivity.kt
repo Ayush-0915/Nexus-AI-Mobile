@@ -22,6 +22,7 @@ data class SharedPayload(val text: String? = null, val uri: Uri? = null, val id:
 
 class MainActivity : ComponentActivity() {
     private var pendingMicAction: (() -> Unit)? = null
+    private var pendingContactsAction: (() -> Unit)? = null
     private val incomingShare = mutableStateOf<SharedPayload?>(null)
 
     private val micPermissionLauncher = registerForActivityResult(
@@ -33,12 +34,33 @@ class MainActivity : ComponentActivity() {
         pendingMicAction = null
     }
 
+    private val contactsPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            pendingContactsAction?.invoke()
+        }
+        pendingContactsAction = null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
         val app = application as NexusApp
         app.soundFx.play(SoundFx.Cue.START)
+        app.voiceController.onRequestContactsPermission = { onGranted ->
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_CONTACTS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                onGranted()
+            } else {
+                pendingContactsAction = onGranted
+                contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+            }
+        }
         captureShareIntent(intent)
 
         setContent {

@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#070a0f" />
   <title>Nexus AI · Mobile Android Preview</title>
   <link rel="icon" href="assets/nexus-logo.png" />
-  <link rel="stylesheet" href="app.css?v=20" />
+  <link rel="stylesheet" href="app.css?v=21" />
 </head>
 <body data-theme="ice">
   <div class="blueprint-grid" aria-hidden="true"></div>
@@ -70,9 +70,21 @@
             </div>
           </div>
 
+          <div id="confirmCard" class="chamfer-card confirm-card hidden" role="dialog" aria-label="Confirm action">
+            <div class="confirm-head">
+              <span id="confirmChannel" class="micro">CONFIRM WHATSAPP</span>
+              <span id="confirmTargetMeta" class="sub-note"></span>
+            </div>
+            <div id="confirmBody" class="confirm-body"></div>
+            <div class="confirm-actions">
+              <button id="confirmCancelBtn" type="button" class="pill-btn muted">CANCEL</button>
+              <button id="confirmSendBtn" type="button" class="confirm-send-btn">CONFIRM</button>
+            </div>
+          </div>
+
           <div class="quick-chips">
             <button class="chip" data-q="what time is it">Time IST</button>
-            <button class="chip" data-q="15 km in miles">15 km → mi</button>
+            <button class="chip" data-q="weather">Weather</button>
             <button class="chip" data-q="128 * 45">128 * 45</button>
           </div>
 
@@ -213,6 +225,15 @@
           </div>
 
           <div class="chamfer-card stack">
+            <div class="micro">LIVE WEATHER &amp; WEB SEARCH</div>
+            <p class="sub-note">Weather uses free keyless <strong>Open-Meteo</strong> for any Indian city. Optional free <strong>Tavily</strong> key enables live news, cricket scores &amp; prices.</p>
+            <input id="weatherCityInput" class="field" type="text" placeholder="Default city (e.g., New Delhi, Mumbai)" />
+            <input id="tavilyKeyInput" class="field" type="password" placeholder="Optional Tavily API key (live search)…" autocomplete="off" />
+            <button id="saveLiveBtn" class="pill-btn">SAVE LIVE INFO SETTINGS</button>
+            <div id="liveSavedMsg" class="green-label"></div>
+          </div>
+
+          <div class="chamfer-card stack">
             <div class="micro">OCULUS THEME &amp; TRANSITIONS</div>
             <div id="themeList" class="theme-list"></div>
           </div>
@@ -272,6 +293,6 @@
       </div>
     </div>
   </div>
-  <script type="module" src="app.js?v=23"></script>
+  <script type="module" src="app.js?v=24"></script>
 </body>
 </html>

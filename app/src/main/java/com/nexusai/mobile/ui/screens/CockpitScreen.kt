@@ -82,7 +82,9 @@ fun CockpitScreen(
     onCycleTheme: () -> Unit,
     onSubmitText: (String) -> Unit,
     onOpenSettings: () -> Unit,
-    onMinimizeToGlobe: () -> Unit
+    onMinimizeToGlobe: () -> Unit,
+    onConfirmPendingAction: () -> Unit = {},
+    onCancelPendingAction: () -> Unit = {}
 ) {
     val accent = NexusColors.accentFor(eyeTheme)
     val core = NexusColors.coreFor(eyeTheme)
@@ -292,13 +294,80 @@ fun CockpitScreen(
 
             Spacer(Modifier.weight(1f))
 
+            // Safety-first Confirm / Cancel card for voice Call, SMS & WhatsApp
+            ui.pendingAction?.let { pending ->
+                ChamferGlassCard(eyeTheme = eyeTheme, chamfer = 12.dp) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "CONFIRM ${pending.channel.label}",
+                                fontFamily = OxaniumFont,
+                                fontSize = 10.sp,
+                                letterSpacing = 1.4.sp,
+                                color = accent
+                            )
+                            Text(
+                                text = pending.phoneNumber,
+                                fontFamily = OxaniumFont,
+                                fontSize = 9.5.sp,
+                                color = NexusColors.InkDim
+                            )
+                        }
+                        Text(
+                            text = if (pending.message.isNotBlank()) "${pending.contactName}: \"${pending.message}\"" else "Dial ${pending.contactName}",
+                            fontFamily = AnekFont,
+                            fontSize = 14.sp,
+                            color = NexusColors.Ice,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(NexusColors.Surface2)
+                                    .border(1.dp, NexusColors.borderFor(eyeTheme), RoundedCornerShape(8.dp))
+                                    .clickable { onCancelPendingAction() }
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("CANCEL", fontFamily = OxaniumFont, fontSize = 11.sp, color = NexusColors.InkDim)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(NexusColors.Green)
+                                    .clickable { onConfirmPendingAction() }
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("CONFIRM", fontFamily = OxaniumFont, fontSize = 11.sp, color = NexusColors.BgDeep)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+
             // Compact quick-action chips
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
             ) {
                 QuickChip("Time IST", accent) { onSubmitText("what time is it") }
-                QuickChip("15 km → mi", accent) { onSubmitText("15 km in miles") }
+                QuickChip("Weather", accent) { onSubmitText("weather") }
                 QuickChip("128 * 45", accent) { onSubmitText("128 * 45") }
             }
 

@@ -89,6 +89,18 @@ class SecurePrefs(context: Context) {
         get() = prefs.getString("custom.baseUrl", "") ?: ""
         set(value) = prefs.edit().putString("custom.baseUrl", value.trim()).apply()
 
+    var defaultWeatherCity: String
+        get() = prefs.getString("live.city", "New Delhi")?.trim().orEmpty().ifEmpty { "New Delhi" }
+        set(value) = prefs.edit().putString("live.city", value.trim().ifEmpty { "New Delhi" }).apply()
+
+    var tavilyApiKey: String
+        get() = prefs.getString("key.tavily", "")?.trim().orEmpty()
+        set(value) {
+            val clean = value.trim()
+            if (clean.isEmpty()) prefs.edit().remove("key.tavily").apply()
+            else prefs.edit().putString("key.tavily", clean).apply()
+        }
+
     fun getApiKey(providerId: String): String =
         prefs.getString("key.$providerId", "")?.trim().orEmpty()
 

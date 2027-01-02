@@ -142,6 +142,13 @@ data class PendingSyncItem(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+data class PendingCommAction(
+    val channel: CommsActions.Channel,
+    val contactName: String,
+    val phoneNumber: String,
+    val message: String = ""
+)
+
 data class VoiceUiState(
     val state: VoiceState = VoiceState.IDLE,
     val activeEngineLabel: String = "Idle",
@@ -150,5 +157,6 @@ data class VoiceUiState(
     val errorText: String? = null,
     val amplitude: Float = 0f,
     val isDeepReasoning: Boolean = false,
-    val voiceRepliesEnabled: Boolean = true
+    val voiceRepliesEnabled: Boolean = true,
+    val pendingAction: PendingCommAction? = null
 )

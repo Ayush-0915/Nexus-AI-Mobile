@@ -16,8 +16,11 @@ import com.nexusai.mobile.ai.GeminiTtsClient
 import com.nexusai.mobile.ai.GroqWhisperClient
 import java.io.ByteArrayOutputStream
 import com.nexusai.mobile.core.ChatStore
+import com.nexusai.mobile.core.CommsActions
 import com.nexusai.mobile.core.LanguageGuard
+import com.nexusai.mobile.core.LiveInfoClient
 import com.nexusai.mobile.core.MessageRole
+import com.nexusai.mobile.core.PendingCommAction
 import com.nexusai.mobile.core.PhoneActions
 import com.nexusai.mobile.core.QuickUtilities
 import com.nexusai.mobile.core.SecurePrefs
@@ -54,6 +57,9 @@ class VoiceController(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val geminiTts = GeminiTtsClient(prefs)
     private val groqWhisper = GroqWhisperClient(prefs)
+    private val liveInfo = LiveInfoClient(prefs)
+
+    var onRequestContactsPermission: ((onGranted: () -> Unit) -> Unit)? = null
 
     private val pcmBuffer = ByteArrayOutputStream()
     @Volatile private var conversationOpen = false // stays true across turns until Pause / "wait" / Mic stop
@@ -566,10 +572,56 @@ class VoiceController(
         }
     }
 
+    fun confirmPendingAction() {
+        val action = _ui.value.pendingAction ?: return
+        _ui.update { it.copy(pendingAction = null) }
+        val resultMsg = CommsActions.execute(context, action)
+        chatStore.append(MessageRole.ASSISTANT, resultMsg, "device", prefs.languageMode.id, false)
+        onChatUpdated()
+        sfx.play(SoundFx.Cue.DONE)
+        _ui.update {
+            it.copy(
+                state = VoiceState.IDLE,
+                assistantCaption = resultMsg,
+                activeEngineLabel = "Action launched"
+            )
+        }
+        if (prefs.voiceRepliesEnabled) speak(resultMsg)
+    }
+
+    fun cancelPendingAction() {
+        if (_ui.value.pendingAction == null) return
+        _ui.update {
+            it.copy(
+                pendingAction = null,
+                state = VoiceState.IDLE,
+                assistantCaption = "Cancelled.",
+                activeEngineLabel = if (conversationOpen) "Auto-mic · Listening next" else "Cancelled"
+            )
+        }
+        sfx.play(SoundFx.Cue.DISMISS)
+        if (conversationOpen) resumeIfHandsFree(400L)
+    }
+
     fun submitText(rawText: String, fromVoice: Boolean = false, displayText: String? = null) {
         val text = rawText.trim()
         if (text.isEmpty()) return
         val shown = displayText?.trim()?.takeIf { it.isNotEmpty() } ?: text
+
+        // Safety-first spoken Confirm / Cancel guard for Call / SMS / WhatsApp
+        val pending = _ui.value.pendingAction
+        if (pending != null) {
+            when {
+                CommsActions.isConfirmPhrase(shown) -> {
+                    confirmPendingAction()
+                    return
+                }
+                CommsActions.isCancelPhrase(shown) -> {
+                    cancelPendingAction()
+                    return
+                }
+            }
+        }
 
         if (fromVoice && LanguageGuard.isPauseCommand(shown)) {
             pauseListening()
@@ -599,7 +651,60 @@ class VoiceController(
             chatStore.append(MessageRole.USER, shown, prefs.activeProviderId, prefs.languageMode.id, fromVoice)
             onChatUpdated()
 
-            // Instant offline phone actions & utilities (< 15 ms, zero AI call)
+            // 1. Voice Call / SMS / WhatsApp (with mandatory Confirm / Cancel guard)
+            val commCmd = CommsActions.parse(text)
+            if (commCmd != null) {
+                when (val res = CommsActions.resolve(context, commCmd)) {
+                    is CommsActions.Resolution.Ready -> {
+                        val prompt = CommsActions.formatConfirmationPrompt(res.action)
+                        chatStore.append(MessageRole.ASSISTANT, prompt, "device", prefs.languageMode.id, fromVoice)
+                        onChatUpdated()
+                        sfx.play(SoundFx.Cue.OPEN)
+                        _ui.update {
+                            it.copy(
+                                state = if (prefs.voiceRepliesEnabled) VoiceState.SPEAKING else VoiceState.IDLE,
+                                assistantCaption = prompt,
+                                activeEngineLabel = "Confirm ${res.action.channel.label}",
+                                pendingAction = res.action,
+                                isDeepReasoning = false
+                            )
+                        }
+                        if (prefs.voiceRepliesEnabled) speak(prompt) else if (shouldResume) resumeIfHandsFree(400L)
+                        return@launch
+                    }
+                    is CommsActions.Resolution.NeedContactsPermission -> {
+                        val msg = "Allow Contacts permission to look up \"${res.command.target}\", or say the phone number."
+                        chatStore.append(MessageRole.ASSISTANT, msg, "device", prefs.languageMode.id, fromVoice)
+                        onChatUpdated()
+                        _ui.update {
+                            it.copy(state = VoiceState.IDLE, assistantCaption = msg, activeEngineLabel = "Contacts permission", isDeepReasoning = false)
+                        }
+                        onRequestContactsPermission?.invoke {
+                            submitText(text, fromVoice = fromVoice, displayText = shown)
+                        }
+                        if (prefs.voiceRepliesEnabled) speak(msg) else if (shouldResume) resumeIfHandsFree(400L)
+                        return@launch
+                    }
+                    is CommsActions.Resolution.Ambiguous -> {
+                        val msg = "Found multiple contacts: ${res.names.joinToString(", ")}. Please say the full name."
+                        chatStore.append(MessageRole.ASSISTANT, msg, "device", prefs.languageMode.id, fromVoice)
+                        onChatUpdated()
+                        _ui.update { it.copy(state = VoiceState.IDLE, assistantCaption = msg, activeEngineLabel = "Choose contact", isDeepReasoning = false) }
+                        if (prefs.voiceRepliesEnabled) speak(msg) else if (shouldResume) resumeIfHandsFree(400L)
+                        return@launch
+                    }
+                    is CommsActions.Resolution.NotFound -> {
+                        val msg = "Couldn't find \"${res.query}\" in your contacts."
+                        chatStore.append(MessageRole.ASSISTANT, msg, "device", prefs.languageMode.id, fromVoice)
+                        onChatUpdated()
+                        _ui.update { it.copy(state = VoiceState.IDLE, assistantCaption = msg, activeEngineLabel = "Contact not found", isDeepReasoning = false) }
+                        if (prefs.voiceRepliesEnabled) speak(msg) else if (shouldResume) resumeIfHandsFree(400L)
+                        return@launch
+                    }
+                }
+            }
+
+            // 2. Instant offline phone actions & utilities (< 15 ms, zero AI call)
             val quick = QuickUtilities.tryAnswer(text) ?: PhoneActions.tryHandle(context, text)
             if (quick != null) {
                 chatStore.append(MessageRole.ASSISTANT, quick, "device", prefs.languageMode.id, fromVoice)
@@ -618,7 +723,81 @@ class VoiceController(
                 return@launch
             }
 
-            // Cloud BYO AI path
+            // 3. Live Weather (keyless Open-Meteo) & Optional Live Web Search (Tavily / DDG / Wiki)
+            val liveQuery = LiveInfoClient.detect(text, prefs.defaultWeatherCity)
+            if (liveQuery != null) {
+                _ui.update {
+                    it.copy(
+                        activeEngineLabel = if (liveQuery is LiveInfoClient.LiveQuery.Weather) "Open-Meteo · Live weather…" else "Searching live web…"
+                    )
+                }
+                when (val liveRes = liveInfo.fetch(liveQuery)) {
+                    is LiveInfoClient.LiveResult.DirectAnswer -> {
+                        chatStore.append(MessageRole.ASSISTANT, liveRes.text, "open-meteo", prefs.languageMode.id, fromVoice)
+                        onChatUpdated()
+                        sfx.play(SoundFx.Cue.DONE)
+                        val willSpeak = prefs.voiceRepliesEnabled
+                        _ui.update {
+                            it.copy(
+                                state = if (willSpeak) VoiceState.SPEAKING else VoiceState.IDLE,
+                                assistantCaption = liveRes.text,
+                                activeEngineLabel = liveRes.sourceLabel,
+                                isDeepReasoning = false
+                            )
+                        }
+                        if (willSpeak) speak(liveRes.text) else if (shouldResume) resumeIfHandsFree(400L)
+                        return@launch
+                    }
+                    is LiveInfoClient.LiveResult.SearchContext -> {
+                        val hasChatKey = prefs.getApiKey(prefs.activeProviderId).isNotEmpty()
+                        if (hasChatKey) {
+                            val groundedPrompt = "Answer this question concisely using ONLY these live web search results:\n${liveRes.contextBlock}\n\nQuestion: $text"
+                            val synthesized = cloudChat.complete(emptyList(), groundedPrompt)
+                            val finalText = synthesized.getOrElse { liveRes.fallbackSummary }
+                            chatStore.append(MessageRole.ASSISTANT, finalText, liveRes.sourceLabel, prefs.languageMode.id, fromVoice)
+                            onChatUpdated()
+                            sfx.play(SoundFx.Cue.DONE)
+                            val willSpeak = prefs.voiceRepliesEnabled
+                            _ui.update {
+                                it.copy(
+                                    state = if (willSpeak) VoiceState.SPEAKING else VoiceState.IDLE,
+                                    assistantCaption = finalText,
+                                    activeEngineLabel = liveRes.sourceLabel,
+                                    isDeepReasoning = false
+                                )
+                            }
+                            if (willSpeak) speak(finalText) else if (shouldResume) resumeIfHandsFree(400L)
+                        } else {
+                            chatStore.append(MessageRole.ASSISTANT, liveRes.fallbackSummary, liveRes.sourceLabel, prefs.languageMode.id, fromVoice)
+                            onChatUpdated()
+                            sfx.play(SoundFx.Cue.DONE)
+                            val willSpeak = prefs.voiceRepliesEnabled
+                            _ui.update {
+                                it.copy(
+                                    state = if (willSpeak) VoiceState.SPEAKING else VoiceState.IDLE,
+                                    assistantCaption = liveRes.fallbackSummary,
+                                    activeEngineLabel = liveRes.sourceLabel,
+                                    isDeepReasoning = false
+                                )
+                            }
+                            if (willSpeak) speak(liveRes.fallbackSummary) else if (shouldResume) resumeIfHandsFree(400L)
+                        }
+                        return@launch
+                    }
+                    is LiveInfoClient.LiveResult.Failed -> {
+                        if (liveQuery is LiveInfoClient.LiveQuery.Weather) {
+                            _ui.update {
+                                it.copy(state = VoiceState.ERROR, errorText = liveRes.message, isDeepReasoning = false)
+                            }
+                            if (shouldResume) resumeIfHandsFree(900L)
+                            return@launch
+                        }
+                        // For web search misses, fall through gracefully to Groq chat
+                    }
+                }
+            }
+
+            // 4. Cloud BYO AI path (Groq default — Gemini is TTS-only)
             val history = chatStore.listRecent(16)
             val result = cloudChat.complete(history, text)
             result.onSuccess { reply ->

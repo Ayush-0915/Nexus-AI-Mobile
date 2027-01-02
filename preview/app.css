@@ -438,6 +438,41 @@ code {
   margin-top: 2px;
 }
 
+.confirm-card {
+  width: 100%;
+  display: grid;
+  gap: 7px;
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.confirm-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.confirm-body {
+  font-size: 13.5px;
+  color: var(--ice);
+  line-height: 1.35;
+}
+.confirm-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.confirm-send-btn {
+  border: none;
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--good);
+  color: var(--bg-deep);
+  font-family: "Oxanium", sans-serif;
+  font-size: 11px;
+  letter-spacing: 1px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .quick-chips {
   display: flex;
   justify-content: center;

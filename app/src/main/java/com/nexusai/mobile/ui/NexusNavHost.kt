@@ -94,7 +94,9 @@ fun NexusRoot(
                         },
                         onSubmitText = { text -> app.voiceController.submitText(text, fromVoice = false) },
                         onOpenSettings = { tab = NexusTab.SETTINGS; app.soundFx.play(SoundFx.Cue.OPEN) },
-                        onMinimizeToGlobe = onMinimizeToGlobe
+                        onMinimizeToGlobe = onMinimizeToGlobe,
+                        onConfirmPendingAction = { app.voiceController.confirmPendingAction() },
+                        onCancelPendingAction = { app.voiceController.cancelPendingAction() }
                     )
 
                     NexusTab.CHAT -> ChatScreen(
