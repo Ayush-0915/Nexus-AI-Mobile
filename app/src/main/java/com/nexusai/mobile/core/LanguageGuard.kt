@@ -69,9 +69,9 @@ object LanguageGuard {
             LanguageMode.EN_IN ->
                 "LANGUAGE LOCK: Always respond strictly in crisp Indian English. Never switch to other languages."
             LanguageMode.HI_IN ->
-                "LANGUAGE LOCK: Always respond strictly in natural Hindi (Devanagari script). Keep technical terms clear."
+                "LANGUAGE LOCK: Always respond strictly in natural Hindi (Devanagari script only). Keep technical terms clear."
             LanguageMode.HINGLISH ->
-                "LANGUAGE LOCK: Strictly mirror only English, Hindi (Devanagari), or Hinglish (Roman Hindi mixed with English) — match whichever the user used. Never drift into Spanish, French, Arabic, Chinese, Korean, Japanese, or any other language."
+                "LANGUAGE LOCK: Strictly mirror only English, Hindi (Devanagari), or Hinglish (Roman Hindi). Never mix Devanagari and Roman scripts in the same reply, and never drift into Spanish, French, Arabic, Chinese, Korean, Japanese, or any other language."
         }
         val istNow = ZonedDateTime.now(ZoneId.of("Asia/Kolkata"))
             .format(DateTimeFormatter.ofPattern("h:mm a, EEEE, d MMMM yyyy", Locale.US))

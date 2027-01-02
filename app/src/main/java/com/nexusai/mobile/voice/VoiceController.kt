@@ -707,11 +707,12 @@ class VoiceController(
                 // Primary ultra-low-latency path: stream 24 kHz PCM straight into AudioTrack via SSE
                 val streamRes = geminiTts.streamCharon(
                     text = cleanText,
-                    onFirstChunk = {
+                    onFirstChunk = { model ->
                         playedAny = true
                         firstChunkAtMs = System.currentTimeMillis()
                         val ttfb = (firstChunkAtMs - tStart) / 1000.0
-                        val label = String.format(java.util.Locale.US, "Charon · %.1fs", ttfb)
+                        val shortModel = model.removePrefix("gemini-").removeSuffix("-tts")
+                        val label = String.format(java.util.Locale.US, "Charon · %s · %.1fs SSE", shortModel, ttfb)
                         _ui.update { state ->
                             state.copy(
                                 state = VoiceState.SPEAKING,

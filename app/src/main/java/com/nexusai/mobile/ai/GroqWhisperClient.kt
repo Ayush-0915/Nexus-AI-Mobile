@@ -31,7 +31,9 @@ class GroqWhisperClient(private val prefs: SecurePrefs) {
 
     private val hallucinations = setOf(
         "thank you", "thank you for watching", "thanks for watching",
-        "subscribe", "you", "bye", "subtitles by", "amara.org"
+        "subscribe", "you", "bye", "subtitles by", "amara.org",
+        "hinglish command", "english command", "hindi hinglish",
+        "hindi hinglish english command", "nexus ai hey nexus", "nexus ai"
     )
 
     suspend fun transcribePcm16k(pcmBytes: ByteArray): Result<String> = withContext(Dispatchers.IO) {
@@ -76,7 +78,7 @@ class GroqWhisperClient(private val prefs: SecurePrefs) {
             .addFormDataPart("response_format", "json")
             .addFormDataPart(
                 "prompt",
-                "Nexus AI, Hey Nexus, Suno Nexus, Sharingan, Mangekyō, Deep Focus, kaise ho, kya haal hai, Hindi, Hinglish, English command."
+                "Nexus AI, Sharingan, Deep Focus."
             )
             .apply {
                 when (prefs.languageMode) {

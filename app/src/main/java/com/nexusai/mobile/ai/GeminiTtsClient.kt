@@ -28,6 +28,7 @@ class GeminiTtsClient(private val prefs: SecurePrefs) {
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
     @Volatile private var activeStreamCall: Call? = null
+    @Volatile private var modelCheckedThisSession = false
 
     fun cancelActiveStream() {
         activeStreamCall?.cancel()
@@ -36,7 +37,7 @@ class GeminiTtsClient(private val prefs: SecurePrefs) {
 
     /**
      * Streams Charon 24 kHz 16-bit PCM mono directly via Gemini `:streamGenerateContent?alt=sse`.
-     * First audio chunk typically arrives in ~0.5–1.0s instead of waiting for the full sentence.
+     * Automatically checks once per session for a newer/faster non-preview Flash TTS model on the user's key.
      */
     suspend fun streamCharon(
         text: String,
@@ -57,6 +58,14 @@ class GeminiTtsClient(private val prefs: SecurePrefs) {
 
             val voiceName = prefs.geminiVoiceName.ifBlank { "Charon" }
             var activeModel = prefs.geminiTtsModel
+            if (!modelCheckedThisSession && (activeModel.contains("preview", true) || activeModel.contains("exp", true))) {
+                modelCheckedThisSession = true
+                val faster = discoverTtsModel(apiKey)
+                if (faster != null && faster != activeModel) {
+                    activeModel = faster
+                    prefs.geminiTtsModel = faster
+                }
+            }
 
             val first = streamTts(activeModel, apiKey, voiceName, cleanText, onFirstChunk, onPcmChunk)
             if (first.code == 404) {
@@ -352,9 +361,14 @@ class GeminiTtsClient(private val prefs: SecurePrefs) {
                 val names = (0 until arr.length())
                     .mapNotNull { arr.optJSONObject(it)?.optString("name")?.removePrefix("models/") }
                     .filter { it.contains("tts", ignoreCase = true) }
-                names.firstOrNull { it.contains("flash", ignoreCase = true) && !it.contains("lite", ignoreCase = true) }
-                    ?: names.firstOrNull { it.contains("flash", ignoreCase = true) }
-                    ?: names.firstOrNull()
+                names.maxByOrNull { name ->
+                    val ver = Regex("gemini-(\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
+                        .find(name)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+                    val isFlash = if (name.contains("flash", true)) 1.0 else 0.0
+                    val isStable = if (!name.contains("preview", true) && !name.contains("exp", true)) 1.0 else 0.0
+                    val notLite = if (!name.contains("lite", true)) 1.0 else 0.0
+                    ver * 100.0 + isFlash * 20.0 + isStable * 10.0 + notLite
+                }
             }
         }.getOrNull()
     }

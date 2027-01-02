@@ -235,8 +235,8 @@ function buildSystemPrompt() {
   const langRule = state.lang === "en-IN"
     ? "Always reply strictly in concise Indian English."
     : state.lang === "hi-IN"
-      ? "Always reply strictly in natural Hindi (Devanagari script)."
-      : "Strictly mirror only English, Hindi (Devanagari), or Hinglish (Roman Hindi + English). Never switch to unrelated languages.";
+      ? "Always reply strictly in natural Hindi (Devanagari script only)."
+      : "Strictly mirror only English, Hindi (Devanagari), or Hinglish (Roman Hindi). Never mix Devanagari and Roman scripts in the same reply, and never switch to unrelated languages.";
   const { time, date } = formatIstNow();
   return `You are Nexus AI, a voice-first Android assistant created by Ayushh. CURRENT INDIAN TIME (IST, Asia/Kolkata): ${time}, ${date}. Always use this exact time if asked. ${langRule} Reply in 1-2 short, natural spoken sentences unless asked for detail. Answer first.`;
 }
@@ -379,6 +379,21 @@ function stopCharon() {
   window.speechSynthesis?.cancel();
 }
 
+function pickBestTtsModel(names) {
+  const tts = names.filter((n) => /tts/i.test(n));
+  if (!tts.length) return null;
+  // Rank newest fast Flash TTS models first, prefer stable over preview
+  const score = (n) => {
+    const verMatch = n.match(/gemini-(\d+(?:\.\d+)?)/i);
+    const ver = verMatch ? parseFloat(verMatch[1]) : 0;
+    const isFlash = /flash/i.test(n) ? 1 : 0;
+    const isStable = !/preview|exp/i.test(n) ? 1 : 0;
+    const notLitePenalty = !/lite/i.test(n) ? 1 : 0;
+    return ver * 100 + isFlash * 20 + isStable * 10 + notLitePenalty;
+  };
+  return [...tts].sort((a, b) => score(b) - score(a))[0];
+}
+
 async function discoverGeminiTtsModel(apiKey) {
   const res = await fetchWithTimeout("https://generativelanguage.googleapis.com/v1beta/models", {
     headers: { "x-goog-api-key": apiKey },
@@ -386,15 +401,11 @@ async function discoverGeminiTtsModel(apiKey) {
   if (!res.ok) return null;
   const json = await res.json();
   const names = (Array.isArray(json.models) ? json.models : [])
-    .map((m) => String(m.name || "").replace(/^models\//, ""))
-    .filter((n) => /tts/i.test(n));
-  return (
-    names.find((n) => /flash/i.test(n) && !/lite/i.test(n)) ||
-    names.find((n) => /flash/i.test(n)) ||
-    names[0] ||
-    null
-  );
+    .map((m) => String(m.name || "").replace(/^models\//, ""));
+  return pickBestTtsModel(names);
 }
+
+let ttsModelCheckedThisSession = false;
 
 async function requestCharonPcm(model, apiKey, text) {
   const res = await fetchWithTimeout(
@@ -664,6 +675,15 @@ async function speak(text, allowResume = true) {
     let carryByte = null;
     let playedAny = false;
     let ttsModel = store.get("nexus.geminiTtsModel", "gemini-2.5-flash-preview-tts");
+    // Auto-upgrade away from slow legacy -preview-tts once per session if a newer Flash TTS model is available on this key
+    if (!ttsModelCheckedThisSession && /preview|exp/i.test(ttsModel)) {
+      ttsModelCheckedThisSession = true;
+      const faster = await discoverGeminiTtsModel(geminiKey).catch(() => null);
+      if (faster && faster !== ttsModel) {
+        ttsModel = faster;
+        store.set("nexus.geminiTtsModel", faster);
+      }
+    }
 
     const schedulePcm = (rawBytes) => {
       if (runId !== charonRunId || !rawBytes.length) return;
@@ -699,7 +719,8 @@ async function speak(text, allowResume = true) {
         // 90 ms pre-buffer for instant start without jitter
         nextPlayTime = now + 0.09;
         const ttfb = ((performance.now() - tStart) / 1000).toFixed(1);
-        setVoiceState("SPEAKING", `CHARON · ${ttfb}s`, 0.45);
+        const shortModel = ttsModel.replace(/^gemini-/, "").replace(/-tts$/i, "");
+        setVoiceState("SPEAKING", `CHARON · ${shortModel} · ${ttfb}s SSE`, 0.45);
       } else if (nextPlayTime < now + 0.02) {
         nextPlayTime = now + 0.02;
       }
@@ -766,7 +787,8 @@ async function speak(text, allowResume = true) {
       return;
     }
     const ttfb = ((performance.now() - tStart) / 1000).toFixed(1);
-    setVoiceState("SPEAKING", `CHARON · ${ttfb}s`, 0.45);
+    const shortModel = (out.ttsModel || ttsModel).replace(/^gemini-/, "").replace(/-tts$/i, "");
+    setVoiceState("SPEAKING", `CHARON · ${shortModel} · ${ttfb}s FB`, 0.45);
     await playPcmBuffer(out.pcm);
     if (runId !== charonRunId) return;
     charonSource = null;
@@ -917,6 +939,9 @@ function isLiveStream(s) {
 const WHISPER_HALLUCINATIONS = new Set([
   "thank you", "thank you for watching", "thanks for watching",
   "subscribe", "you", "bye", "subtitles by", "amara.org",
+  // Guard against Whisper echoing our own vocabulary prompt on quiet/short clips
+  "hinglish command", "english command", "hindi hinglish", "hindi hinglish english command",
+  "nexus ai hey nexus", "nexus ai", "hey nexus suno nexus",
 ]);
 
 function fixCommonNexusMishears(raw) {
@@ -942,7 +967,7 @@ async function transcribeWithGroqWhisper(blob) {
     form.append("model", model);
     form.append("temperature", "0");
     form.append("response_format", "json");
-    form.append("prompt", "Nexus AI, Hey Nexus, Suno Nexus, Sharingan, Mangekyō, Deep Focus, kaise ho, kya haal hai, Hindi, Hinglish, English command.");
+    form.append("prompt", "Nexus AI, Sharingan, Deep Focus.");
     if (state.lang === "en-IN") form.append("language", "en");
     else if (state.lang === "hi-IN") form.append("language", "hi");
 
