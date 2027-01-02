@@ -719,3 +719,236 @@ body.fullscreen .phone-screen { border-radius: 0; }
   .phone-notch { display: none; }
   .phone-screen { border-radius: 0; }
 }
+
+/* ---- Chat PDF Upload & College Study Actions ---- */
+.upload-btn {
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--accent);
+  cursor: pointer;
+}
+.upload-btn:hover { background: color-mix(in srgb, var(--accent) 26%, var(--surface)); }
+
+.study-empty {
+  margin: auto;
+  max-width: 310px;
+  text-align: center;
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+}
+
+.study-chip {
+  display: grid;
+  gap: 8px;
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+}
+.study-chip-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.study-chip-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+  word-break: break-word;
+}
+.study-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.study-action {
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  background: rgba(15, 22, 33, 0.92);
+  color: var(--ice);
+  font-family: "Anek", sans-serif;
+  font-size: 11.5px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.study-action:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pdf-drop-overlay {
+  position: absolute;
+  inset: 12px;
+  z-index: 30;
+  border: 2px dashed var(--accent);
+  border-radius: 14px;
+  background: rgba(7, 10, 15, 0.92);
+  display: grid;
+  place-content: center;
+  text-align: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.pdf-drop-overlay strong { font-family: "Oxanium", sans-serif; font-size: 16px; color: var(--accent); }
+.pdf-drop-overlay span { font-size: 12.5px; color: var(--ink-dim); }
+
+/* ---- Simulated Android Home Screen + Draggable Mini-Globe ---- */
+.home-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  padding: 64px 22px 30px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background:
+    radial-gradient(ellipse 90% 50% at 30% 10%, rgba(36, 148, 255, 0.25), transparent 65%),
+    radial-gradient(ellipse 80% 50% at 80% 90%, rgba(16, 185, 129, 0.16), transparent 65%),
+    linear-gradient(170deg, #0b1220 0%, #06090f 55%, #0a1019 100%);
+}
+.home-clock { text-align: center; margin-top: 12px; }
+#homeTime {
+  font-family: "Oxanium", sans-serif;
+  font-size: 56px;
+  font-weight: 500;
+  letter-spacing: 2px;
+  color: #f4f8fb;
+  line-height: 1;
+}
+#homeDate { font-size: 14px; color: #9db2c4; margin-top: 6px; }
+
+.home-apps {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 20px 10px;
+  margin-top: 32px;
+}
+.home-app {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  color: #d6e2ec;
+  font-size: 11px;
+}
+.home-app-btn { background: none; border: 0; cursor: pointer; padding: 0; }
+.ha-ico {
+  width: 52px;
+  height: 52px;
+  border-radius: 15px;
+  display: grid;
+  place-items: center;
+  font-family: "Oxanium", sans-serif;
+  font-size: 20px;
+  font-weight: 600;
+  color: #fff;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.4);
+}
+.ha-wa { background: linear-gradient(145deg, #25d366, #128c7e); }
+.ha-yt { background: linear-gradient(145deg, #ff3333, #b91c1c); }
+.ha-cr { background: linear-gradient(145deg, #3b82f6, #0ea5e9); }
+.ha-nt { background: linear-gradient(145deg, #f59e0b, #b45309); }
+.ha-pd { background: linear-gradient(145deg, #ef4444, #991b1b); }
+.ha-gm { background: linear-gradient(145deg, #8b5cf6, #5b21b6); }
+.ha-cl { background: linear-gradient(145deg, #10b981, #047857); }
+.ha-nx {
+  background: radial-gradient(circle at 35% 30%, #e0f7ff, var(--accent) 42%, var(--core) 85%, #07121e);
+  box-shadow: 0 0 22px color-mix(in srgb, var(--core) 65%, transparent);
+}
+.home-tip {
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #93a7b8;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 36, 0.72);
+  border: 1px solid rgba(128, 219, 237, 0.18);
+}
+
+.floating-globe {
+  position: absolute;
+  right: 16px;
+  bottom: 96px;
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  border: 0;
+  padding: 0;
+  z-index: 48;
+  cursor: grab;
+  touch-action: none;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at 35% 30%, #173042 0%, #09111b 72%, #05080d 100%);
+  box-shadow:
+    0 12px 28px rgba(0, 0, 0, 0.65),
+    0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent),
+    inset 0 0 14px color-mix(in srgb, var(--core) 45%, transparent);
+  transition: left .24s cubic-bezier(.22,1,.36,1), right .24s cubic-bezier(.22,1,.36,1), top .24s cubic-bezier(.22,1,.36,1), bottom .24s cubic-bezier(.22,1,.36,1), transform .16s ease;
+}
+.floating-globe.dragging { transition: none; cursor: grabbing; transform: scale(1.08); }
+.fg-halo {
+  position: absolute; inset: -7px; border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--core) 42%, transparent) 0%, transparent 72%);
+  animation: fgPulse 2.6s ease-in-out infinite;
+  pointer-events: none;
+}
+.fg-scan {
+  position: absolute; inset: 1px; border-radius: 50%;
+  border: 1.5px solid transparent;
+  opacity: 0;
+  pointer-events: none;
+}
+.floating-globe.seeing .fg-scan {
+  opacity: 1;
+  border-top-color: #5cd698;
+  border-bottom-color: rgba(92, 214, 152, 0.35);
+  animation: fgSpin 1.6s linear infinite;
+}
+.fg-ring {
+  position: absolute; inset: 7px; border-radius: 50%;
+  border: 1.8px solid transparent;
+  border-top-color: var(--accent);
+  border-right-color: color-mix(in srgb, var(--core) 50%, transparent);
+  animation: fgSpin 3.4s linear infinite;
+  pointer-events: none;
+}
+.fg-core {
+  position: relative; width: 22px; height: 22px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 32%, #ffffff 0%, var(--accent) 44%, var(--core) 100%);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 90%, transparent);
+  pointer-events: none;
+}
+.fg-status-dot {
+  position: absolute; top: 3px; right: 3px; width: 11px; height: 11px; border-radius: 50%;
+  background: #5cd698; border: 2px solid #070a0f;
+  pointer-events: none;
+}
+.floating-globe.seeing .fg-status-dot { background: #38bdf8; box-shadow: 0 0 10px #38bdf8; }
+.fg-badge {
+  position: absolute; bottom: -15px; left: 50%; transform: translateX(-50%);
+  font-family: "Oxanium", sans-serif; font-size: 7.5px; letter-spacing: 0.9px;
+  padding: 2px 6px; border-radius: 999px; white-space: nowrap;
+  color: var(--ice); background: rgba(7, 10, 15, 0.92);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  pointer-events: none;
+}
+.floating-globe.seeing .fg-badge { color: #5cd698; border-color: rgba(92, 214, 152, 0.6); }
+
+.globe-menu {
+  position: absolute; left: 18px; right: 18px; bottom: 182px; z-index: 47;
+  display: grid; gap: 8px; padding: 13px 14px;
+}
+.gm-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ice); }
+.gm-dot { width: 8px; height: 8px; border-radius: 50%; background: #5cd698; }
+.gm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.gm-full { grid-column: 1 / -1; }
+
+@keyframes fgSpin { to { transform: rotate(360deg); } }
+@keyframes fgPulse { 0%, 100% { transform: scale(.92); opacity: .7; } 50% { transform: scale(1.12); opacity: 1; } }

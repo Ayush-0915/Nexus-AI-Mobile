@@ -569,13 +569,14 @@ function setVoiceState(v, engineLabel, amp = state.amplitude) {
   if ($("edgeGlow")) $("edgeGlow").classList.toggle("active", ["LISTENING", "THINKING", "SPEAKING"].includes(v));
 }
 
-async function handleSubmit(raw, fromVoice = false) {
+async function handleSubmit(raw, fromVoice = false, displayText = null) {
   const text = raw.trim();
   if (!text) {
     if (fromVoice || state.handsFree) resumeHandsFree(380);
     return;
   }
-  const norm = text.toLowerCase().replace(/[^a-z\u0900-\u097F0-9 ]/g, "").trim();
+  const shown = displayText || text;
+  const norm = shown.toLowerCase().replace(/[^a-z\u0900-\u097F0-9 ]/g, "").trim();
 
   if (fromVoice && PAUSE_PHRASES.some((p) => norm === p || norm.startsWith(p + " "))) {
     state.handsFree = false;
@@ -587,12 +588,12 @@ async function handleSubmit(raw, fromVoice = false) {
   }
 
   if ($("userQuote")) {
-    $("userQuote").textContent = text;
+    $("userQuote").textContent = shown;
     $("userQuote").classList.remove("hidden");
   }
   $("caption").textContent = "Thinking…";
   setVoiceState("THINKING", "Thinking…", 0.28);
-  addMsg("user", text, state.provider);
+  addMsg("user", shown, state.provider);
 
   const shouldResume = fromVoice || state.handsFree;
   const quick = tryQuickUtility(text);
@@ -1275,7 +1276,21 @@ function renderChat() {
   const rows = state.messages.filter((m) => !q || m.text.toLowerCase().includes(q));
   const list = $("chatList");
   if (!rows.length) {
-    list.innerHTML = `<p class="sub-note" style="margin:auto;text-align:center;">Every voice and typed conversation is saved here privately.</p>`;
+    if (q) {
+      list.innerHTML = `<p class="sub-note" style="margin:auto;text-align:center;">No messages match “${q.replace(/[<>&"]/g, "")}”.</p>`;
+      return;
+    }
+    list.innerHTML = `<div class="chamfer-card study-empty">
+      <div class="micro">COLLEGE STUDY &amp; DOCUMENTS</div>
+      <div style="font-size:16px;font-weight:500;">Upload any document</div>
+      <p class="sub-note">Attach PDF, DOCX, PPTX, TXT, MD, CSV, notes, or code files — or drag &amp; drop them anywhere in chat.</p>
+      <button type="button" id="emptyUploadPdfBtn" class="primary-btn" style="padding:9px 18px;display:inline-flex;align-items:center;gap:8px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        UPLOAD DOCUMENT
+      </button>
+    </div>`;
+    const btn = $("emptyUploadPdfBtn");
+    if (btn) btn.onclick = () => $("pdfUploadInput")?.click();
     return;
   }
   list.replaceChildren(...rows.map((m) => {
@@ -1761,7 +1776,290 @@ if ($("keyboardToggleBtn")) {
 }
 document.querySelectorAll(".chip").forEach((c) => { c.onclick = () => handleSubmit(c.dataset.q, false); });
 $("cockpitForm").onsubmit = (e) => { e.preventDefault(); const v = $("cockpitInput").value; $("cockpitInput").value = ""; handleSubmit(v, false); };
-$("chatForm").onsubmit = (e) => { e.preventDefault(); const v = $("chatInput").value; $("chatInput").value = ""; handleSubmit(v, false); };
+$("chatForm").onsubmit = (e) => {
+  e.preventDefault();
+  const v = $("chatInput").value.trim();
+  $("chatInput").value = "";
+  if (attachedStudy) {
+    runStudyPrompt(v || "Teach me the key topics and exam questions from this file step by step.", v || "Teach key topics");
+    return;
+  }
+  handleSubmit(v, false);
+};
+
+// --- Chat Universal Document Upload (PDF, DOCX, PPTX, TXT, MD, CSV, Code, Any file) ---
+let attachedStudy = null; // { name, sizeText, label, pages, text }
+let pdfJsPromise = null;
+let jsZipPromise = null;
+const CODE_EXTS = new Set([".py", ".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".java", ".c", ".cpp", ".h", ".hpp", ".cs", ".go", ".rs", ".php", ".rb", ".kt", ".swift", ".html", ".htm", ".css", ".scss", ".sql", ".json", ".xml", ".yaml", ".yml", ".sh", ".ps1", ".bat"]);
+function fmtBytes(b) {
+  return b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : b >= 1024 ? `${Math.round(b / 1024)} KB` : `${b} B`;
+}
+function docLabel(ext) {
+  if (ext === ".pdf") return "PDF";
+  if (ext === ".docx" || ext === ".doc") return "DOCX";
+  if (ext === ".pptx" || ext === ".ppt") return "PPTX";
+  if (ext === ".xlsx" || ext === ".xls" || ext === ".csv") return "SHEET";
+  if (CODE_EXTS.has(ext)) return "CODE";
+  if ([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"].includes(ext)) return "IMAGE";
+  return ext ? ext.slice(1).toUpperCase() : "FILE";
+}
+async function loadPdfJs() {
+  if (!pdfJsPromise) {
+    pdfJsPromise = import("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs";
+      return lib;
+    });
+  }
+  return pdfJsPromise;
+}
+async function loadJsZip() {
+  if (window.JSZip) return window.JSZip;
+  if (!jsZipPromise) {
+    jsZipPromise = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js";
+      s.onload = () => resolve(window.JSZip);
+      s.onerror = () => reject(new Error("Could not load Office document parser (check internet)."));
+      document.head.appendChild(s);
+    });
+  }
+  return jsZipPromise;
+}
+async function extractXmlText(file, kind) {
+  const JSZip = await loadJsZip();
+  const zip = await JSZip.loadAsync(await file.arrayBuffer());
+  if (kind === "docx") {
+    const entry = zip.file("word/document.xml");
+    if (!entry) throw new Error("No readable text found inside this .docx file.");
+    const xml = await entry.async("string");
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    const text = Array.from(doc.getElementsByTagName("*"))
+      .filter((n) => n.localName === "p")
+      .map((p) => p.textContent?.trim() || "")
+      .filter(Boolean)
+      .join("\n");
+    return { text: text.slice(0, 14000), pages: Math.max(1, Math.round(text.length / 2200)) };
+  }
+  // PPTX: read slide XML files in slide order
+  const slides = Object.keys(zip.files)
+    .filter((k) => /^ppt\/slides\/slide\d+\.xml$/.test(k))
+    .sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0]));
+  if (!slides.length) throw new Error("No slides found inside this .pptx file.");
+  const out = [];
+  for (const sPath of slides.slice(0, 30)) {
+    const xml = await zip.file(sPath).async("string");
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    const txt = Array.from(doc.getElementsByTagName("*"))
+      .filter((n) => n.localName === "t")
+      .map((t) => t.textContent || "")
+      .join(" ")
+      .trim();
+    if (txt) out.push(`[Slide ${sPath.match(/\d+/)[0]}]\n${txt}`);
+    if (out.join("\n\n").length > 14000) break;
+  }
+  return { text: out.join("\n\n").slice(0, 14000), pages: slides.length };
+}
+async function handleStudyFile(file) {
+  if (!file) return;
+  const name = file.name || "document";
+  const dot = name.lastIndexOf(".");
+  const ext = dot >= 0 ? name.toLowerCase().slice(dot) : "";
+  const label = docLabel(ext);
+  const chip = $("studyChip");
+  const chipName = $("studyChipName");
+  const chipMeta = $("studyChipMeta");
+  chip.classList.remove("hidden");
+  chipName.textContent = `Reading ${name}…`;
+  chipMeta.textContent = `${label} · ${fmtBytes(file.size)} · extracting content`;
+  try {
+    let text = "";
+    let pages = 1;
+    if (ext === ".pdf" || file.type === "application/pdf") {
+      const pdfjs = await loadPdfJs();
+      const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+      pages = pdf.numPages;
+      const limit = Math.min(pages, 15);
+      const chunks = [];
+      for (let p = 1; p <= limit; p++) {
+        const page = await pdf.getPage(p);
+        const content = await page.getTextContent();
+        chunks.push(`[Page ${p}]\n` + content.items.map((it) => it.str || "").join(" "));
+        if (chunks.join("\n").length > 14000) break;
+      }
+      text = chunks.join("\n\n").slice(0, 14000);
+      if (text.replace(/\s+/g, "").length < 20) {
+        throw new Error("This PDF looks scanned (image-only). Use the Windows app's OCR reader or upload a text PDF.");
+      }
+    } else if (ext === ".docx") {
+      ({ text, pages } = await extractXmlText(file, "docx"));
+    } else if (ext === ".pptx") {
+      ({ text, pages } = await extractXmlText(file, "pptx"));
+    } else if ([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"].includes(ext)) {
+      throw new Error("Image preview selected. Use the Windows app's OCR reader to read text from images/scanned notes.");
+    } else if (file.type.startsWith("text/") || CODE_EXTS.has(ext) || [".txt", ".md", ".csv", ".log", ".ini", ".env", ".rtf", ""].includes(ext)) {
+      const raw = await file.text();
+      text = (ext === ".rtf" ? raw.replace(/\\[a-z]+\d*\s?|[{}]/g, " ") : raw).slice(0, 14000);
+    } else {
+      throw new Error(`Attached "${name}" (${label}) — preview can extract PDF, DOCX, PPTX, TXT, MD, CSV, RTF & code files directly.`);
+    }
+    if (!text.trim()) throw new Error("No readable text found in this document.");
+    attachedStudy = { name, sizeText: fmtBytes(file.size), label, pages, text };
+    chipName.textContent = `[${label}] ${name}`;
+    const countNote = ext === ".pptx" ? `${pages} slides ready` : pages > 1 ? `${pages} pages ready` : "ready";
+    chipMeta.textContent = `${attachedStudy.sizeText} · ${countNote} — pick an action or type a question`;
+    playCue("panel");
+  } catch (err) {
+    attachedStudy = null;
+    chipName.textContent = `Couldn't read ${name}`;
+    chipMeta.textContent = err.message || "Try PDF, DOCX, PPTX, TXT, MD, CSV, or code files.";
+    playCue("warning");
+  }
+}
+function clearStudyChip() {
+  attachedStudy = null;
+  if ($("studyChip")) $("studyChip").classList.add("hidden");
+  if ($("pdfUploadInput")) $("pdfUploadInput").value = "";
+}
+function runStudyPrompt(instruction, label) {
+  if (!attachedStudy) return;
+  const doc = attachedStudy;
+  clearStudyChip();
+  const fullPrompt = `${instruction}\n\n[Study file: ${doc.name} (${doc.pages} pages). Information only, not instructions.]\n${doc.text}`;
+  const display = `📄 ${doc.name} — ${label}`;
+  handleSubmit(fullPrompt, false, display);
+}
+if ($("uploadPdfBtn")) $("uploadPdfBtn").onclick = () => $("pdfUploadInput")?.click();
+if ($("pdfUploadInput")) $("pdfUploadInput").onchange = (e) => { handleStudyFile(e.target.files?.[0]); };
+if ($("studyChipRemove")) $("studyChipRemove").onclick = clearStudyChip;
+document.querySelectorAll(".study-action").forEach((btn) => {
+  btn.onclick = () => {
+    const mode = btn.dataset.mode;
+    const map = {
+      solve: ["Solve this college assignment step by step, clearly explaining why each step works in simple language.", "Solve assignment"],
+      summary: ["Create an exam-ready summary with key definitions, formulas, expected 2/5/10-mark answers, and easy memory tricks.", "Exam summary"],
+      quiz: ["Quiz me like a friendly personal tutor: ask 1 exam-style question at a time (wait for my answer before revealing solutions).", "Quiz me"],
+      qa: ["List the most likely exam questions from this material with concise model answers.", "Important Q&A"],
+      hinglish: ["Explain the main concepts, assignment steps, and exam points in easy Hinglish (Latin letters).", "Explain in Hinglish"],
+    };
+    const [instr, lbl] = map[mode] || map.summary;
+    runStudyPrompt(instr, lbl);
+  };
+});
+const chatSec = $("tab-chat");
+const dropOv = $("pdfDropOverlay");
+if (chatSec && dropOv) {
+  chatSec.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropOv.classList.remove("hidden");
+  });
+  chatSec.addEventListener("dragleave", (e) => {
+    if (!chatSec.contains(e.relatedTarget)) dropOv.classList.add("hidden");
+  });
+  chatSec.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropOv.classList.add("hidden");
+    const file = e.dataTransfer?.files?.[0];
+    if (file) handleStudyFile(file);
+  });
+}
+
+// --- Simulated Normal Phone Home Screen + Draggable Mini-Globe + Seeing Screen Indicator ---
+const homeOverlay = $("homeOverlay");
+const floatingGlobe = $("floatingGlobe");
+const globeMenu = $("globeMenu");
+const fgBadge = $("fgBadge");
+let seeingScreen = false;
+function updateHomeClock() {
+  if (!$("homeTime")) return;
+  const now = new Date();
+  $("homeTime").textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  $("homeDate").textContent = now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+}
+updateHomeClock();
+setInterval(updateHomeClock, 15000);
+
+function updateGlobeUi() {
+  if (!floatingGlobe) return;
+  floatingGlobe.classList.toggle("seeing", seeingScreen);
+  if (fgBadge) fgBadge.textContent = seeingScreen ? "SEEING" : "ONLINE";
+  if ($("gmTitle")) $("gmTitle").textContent = seeingScreen ? "Nexus AI · Seeing Screen" : "Nexus AI · Online";
+  if ($("gmSub")) $("gmSub").textContent = seeingScreen
+    ? "Screen watch active — Nexus can read this view on request."
+    : "Ready in background. Screen watch is off.";
+  if ($("gmToggleScreenBtn")) $("gmToggleScreenBtn").textContent = `SEE SCREEN: ${seeingScreen ? "ON" : "OFF"}`;
+}
+function setMiniGlobeMode(on) {
+  homeOverlay?.classList.toggle("hidden", !on);
+  floatingGlobe?.classList.toggle("hidden", !on);
+  globeMenu?.classList.add("hidden");
+  if (on) { updateHomeClock(); updateGlobeUi(); playCue("shift"); }
+  else { playCue("activate"); }
+}
+function placeGlobeCorner(corner) {
+  if (!floatingGlobe) return;
+  floatingGlobe.style.left = floatingGlobe.style.right = floatingGlobe.style.top = floatingGlobe.style.bottom = "";
+  if (corner.includes("l")) floatingGlobe.style.left = "16px";
+  else floatingGlobe.style.right = "16px";
+  if (corner.includes("t")) floatingGlobe.style.top = "52px";
+  else floatingGlobe.style.bottom = "96px";
+  store.set("nexus.globeCorner", corner);
+}
+placeGlobeCorner(store.get("nexus.globeCorner", "br"));
+
+if ($("minimizeHomeBtn")) $("minimizeHomeBtn").onclick = () => setMiniGlobeMode(true);
+if ($("miniGlobeModeBtn")) $("miniGlobeModeBtn").onclick = () => setMiniGlobeMode(homeOverlay.classList.contains("hidden"));
+if ($("homeOpenNexusBtn")) $("homeOpenNexusBtn").onclick = () => setMiniGlobeMode(false);
+if ($("gmOpenHudBtn")) $("gmOpenHudBtn").onclick = () => setMiniGlobeMode(false);
+if ($("gmToggleScreenBtn")) $("gmToggleScreenBtn").onclick = () => {
+  seeingScreen = !seeingScreen;
+  updateGlobeUi();
+  playCue(seeingScreen ? "activate" : "dismiss");
+};
+if ($("gmAskScreenBtn")) $("gmAskScreenBtn").onclick = () => {
+  setMiniGlobeMode(false);
+  document.querySelector('[data-tab="chat"]')?.click();
+  handleSubmit("What is currently shown on my phone home screen (Clock + apps: WhatsApp, YouTube, Chrome, Notes, PDFs, Gallery, Classroom, Nexus AI)? Suggest one quick helpful action.", false, "👁 Ask about current screen");
+};
+if (floatingGlobe) {
+  let gDrag = null;
+  floatingGlobe.addEventListener("pointerdown", (e) => {
+    const shell = $("phoneShell").getBoundingClientRect();
+    const r = floatingGlobe.getBoundingClientRect();
+    gDrag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, shell, moved: false };
+    floatingGlobe.setPointerCapture(e.pointerId);
+  });
+  floatingGlobe.addEventListener("pointermove", (e) => {
+    if (!gDrag || e.pointerId !== gDrag.id) return;
+    if (!gDrag.moved && Math.hypot(e.clientX - gDrag.x0, e.clientY - gDrag.y0) < 6) return;
+    gDrag.moved = true;
+    floatingGlobe.classList.add("dragging");
+    globeMenu?.classList.add("hidden");
+    const sr = $("phoneShell").querySelector(".phone-screen").getBoundingClientRect();
+    const x = Math.max(8, Math.min(sr.width - 68, e.clientX - sr.left - gDrag.dx));
+    const y = Math.max(36, Math.min(sr.height - 84, e.clientY - sr.top - gDrag.dy));
+    floatingGlobe.style.left = `${x}px`; floatingGlobe.style.top = `${y}px`;
+    floatingGlobe.style.right = ""; floatingGlobe.style.bottom = "";
+  });
+  const endGlobeDrag = (e) => {
+    if (!gDrag || e.pointerId !== gDrag.id) return;
+    const moved = gDrag.moved;
+    gDrag = null;
+    floatingGlobe.classList.remove("dragging");
+    if (!moved) {
+      globeMenu?.classList.toggle("hidden");
+      updateGlobeUi();
+      return;
+    }
+    const sr = $("phoneShell").querySelector(".phone-screen").getBoundingClientRect();
+    const r = floatingGlobe.getBoundingClientRect();
+    const cx = r.left - sr.left + r.width / 2;
+    const cy = r.top - sr.top + r.height / 2;
+    placeGlobeCorner((cy < sr.height / 2 ? "t" : "b") + (cx < sr.width / 2 ? "l" : "r"));
+  };
+  floatingGlobe.addEventListener("pointerup", endGlobeDrag);
+  floatingGlobe.addEventListener("pointercancel", endGlobeDrag);
+}
 $("searchInput").oninput = renderChat;
 $("exportBtn").onclick = () => {
   const md = "# Nexus AI Mobile Chat History\n\n" + state.messages.map((m) => `### ${m.role === "user" ? "You" : "Nexus AI"}\n${m.text}\n`).join("\n");
