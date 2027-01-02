@@ -6,6 +6,8 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
@@ -22,6 +24,11 @@ class AudioEngine(
     private var recorder: AudioRecord? = null
     private var recordThread: Thread? = null
     private var track: AudioTrack? = null
+    private var aec: AcousticEchoCanceler? = null
+    private var ns: NoiseSuppressor? = null
+
+    @Volatile var hasHardwareAec: Boolean = false
+        private set
 
     @SuppressLint("MissingPermission")
     fun startCapture(): Boolean {
@@ -48,6 +55,17 @@ class AudioEngine(
         }
 
         recorder = rec
+        aec = runCatching {
+            if (AcousticEchoCanceler.isAvailable()) {
+                AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
+            } else null
+        }.getOrNull()
+        hasHardwareAec = aec?.enabled == true
+        ns = runCatching {
+            if (NoiseSuppressor.isAvailable()) {
+                NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
+            } else null
+        }.getOrNull()
         recording = true
         rec.startRecording()
 
@@ -67,6 +85,11 @@ class AudioEngine(
 
     fun stopCapture() {
         recording = false
+        hasHardwareAec = false
+        runCatching { aec?.release() }
+        runCatching { ns?.release() }
+        aec = null
+        ns = null
         runCatching { recorder?.stop() }
         runCatching { recorder?.release() }
         recorder = null

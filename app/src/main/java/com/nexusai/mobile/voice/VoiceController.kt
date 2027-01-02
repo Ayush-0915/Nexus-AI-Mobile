@@ -26,6 +26,7 @@ import com.nexusai.mobile.core.VoiceState
 import com.nexusai.mobile.core.VoiceUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,10 +57,14 @@ class VoiceController(
     private val pcmBuffer = ByteArrayOutputStream()
     @Volatile private var conversationOpen = false // stays true across turns until Pause / "wait" / Mic stop
     @Volatile private var recordingGroq = false
+    @Volatile private var bargeInArmed = false
+    @Volatile private var speakStartedAtMs = 0L
+    @Volatile private var bargeInHits = 0
     @Volatile private var heardSpeechInClip = false
     @Volatile private var lastSpeechAtMs = 0L
     @Volatile private var recordStartedAtMs = 0L
     @Volatile private var quietRetries = 0
+    private var speakJob: Job? = null
 
     private val resumeRunnable = Runnable {
         if (conversationOpen &&
@@ -98,7 +103,20 @@ class VoiceController(
         },
         onAmplitude = { level, fromAssistant ->
             _ui.update { it.copy(amplitude = level) }
-            if (recordingGroq && !fromAssistant) {
+            if (bargeInArmed && !fromAssistant && _ui.value.state == VoiceState.SPEAKING) {
+                val now = System.currentTimeMillis()
+                val threshold = if (audioEngine.hasHardwareAec) 0.34f else 0.56f
+                if (now - speakStartedAtMs > 450L && level >= threshold) {
+                    bargeInHits++
+                    if (bargeInHits >= 4) {
+                        bargeInArmed = false
+                        bargeInHits = 0
+                        mainHandler.post { interruptAndListen() }
+                    }
+                } else {
+                    bargeInHits = 0
+                }
+            } else if (recordingGroq && !fromAssistant) {
                 val now = System.currentTimeMillis()
                 if (level > 0.10f) {
                     heardSpeechInClip = true
@@ -314,7 +332,12 @@ class VoiceController(
 
     fun stopAll() {
         mainHandler.removeCallbacks(resumeRunnable)
+        speakJob?.cancel()
+        speakJob = null
+        bargeInArmed = false
+        bargeInHits = 0
         recordingGroq = false
+        WakeWordService.pausedForCapture = false
         audioEngine.release()
         geminiLive?.close()
         geminiLive = null
@@ -327,6 +350,10 @@ class VoiceController(
     private fun interruptAndListen() {
         conversationOpen = true
         quietRetries = 0
+        speakJob?.cancel()
+        speakJob = null
+        bargeInArmed = false
+        bargeInHits = 0
         audioEngine.stopPlayback()
         mainHandler.post { runCatching { tts?.stop() } }
         startListening()
@@ -649,26 +676,52 @@ class VoiceController(
             resumeIfHandsFree()
             return
         }
-        scope.launch {
+        speakJob?.cancel()
+        lateinit var thisJob: Job
+        thisJob = scope.launch {
             _ui.update {
                 it.copy(
                     state = VoiceState.SPEAKING,
-                    activeEngineLabel = "Speaking · Charon (Gemini TTS)",
+                    activeEngineLabel = if (conversationOpen) "Speaking · Charon (interrupt anytime)" else "Speaking · Charon (Gemini TTS)",
                     amplitude = 0.35f
                 )
             }
             val result = geminiTts.synthesizeCharon(text)
             result.onSuccess { pcm24k ->
+                if (speakJob !== thisJob) return@onSuccess
                 audioEngine.playPcm24k(pcm24k)
+                // Arm echo-safe barge-in monitor while Charon speaks in hands-free mode
+                if (conversationOpen) {
+                    speakStartedAtMs = System.currentTimeMillis()
+                    bargeInHits = 0
+                    bargeInArmed = audioEngine.startCapture()
+                    if (bargeInArmed) WakeWordService.pausedForCapture = true
+                }
                 // Estimate playback duration for 24 kHz 16-bit mono (48,000 bytes/sec)
                 val durationMs = (pcm24k.size * 1000L) / 48_000L
-                kotlinx.coroutines.delay(durationMs.coerceIn(300L, 60_000L))
-                audioEngine.stopPlayback()
+                try {
+                    kotlinx.coroutines.delay(durationMs.coerceIn(300L, 60_000L))
+                } finally {
+                    if (speakJob === thisJob) {
+                        bargeInArmed = false
+                        bargeInHits = 0
+                        audioEngine.stopPlayback()
+                        if (conversationOpen) {
+                            audioEngine.stopCapture()
+                            WakeWordService.pausedForCapture = false
+                        }
+                    }
+                }
+                if (speakJob !== thisJob) return@onSuccess
                 _ui.update {
                     if (it.state == VoiceState.SPEAKING) it.copy(state = VoiceState.IDLE, amplitude = 0f, activeEngineLabel = if (conversationOpen) "Auto-mic · Listening next" else "Idle") else it
                 }
-                resumeIfHandsFree(400L)
+                resumeIfHandsFree(320L)
             }.onFailure { err ->
+                if (speakJob !== thisJob) return@onFailure
+                bargeInArmed = false
+                bargeInHits = 0
+                WakeWordService.pausedForCapture = false
                 _ui.update {
                     it.copy(
                         state = VoiceState.IDLE,
@@ -676,9 +729,10 @@ class VoiceController(
                         activeEngineLabel = "Charon TTS: ${err.message ?: "unavailable"}"
                     )
                 }
-                resumeIfHandsFree(500L)
+                resumeIfHandsFree(450L)
             }
         }
+        speakJob = thisJob
     }
 
     fun release() {
